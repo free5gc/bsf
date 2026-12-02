@@ -6,11 +6,13 @@ package processor
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 
 	bsfContext "github.com/free5gc/bsf/internal/context"
+	"github.com/free5gc/bsf/internal/db"
 	"github.com/free5gc/bsf/internal/logger"
 	"github.com/free5gc/bsf/internal/metrics/business"
 	"github.com/free5gc/bsf/internal/util"
@@ -81,31 +83,11 @@ func CreatePCFBinding(c *gin.Context) {
 		binding.RecoveryTime = request.RecoveryTime
 	}
 
-	// Check for existing binding based on combination
-	existingBindings := bsfContext.BsfSelf.QueryPcfBindings(
-		request.Supi,
-		request.Gpsi,
-		request.Dnn,
-		request.Ipv4Addr,
-		request.Ipv6Prefix,
-		request.MacAddr48,
-		request.IpDomain,
-		request.Snssai,
-	)
-
-	if len(existingBindings) > 0 {
-		// Return 403 with existing PCF binding info per 3GPP TS 29.521
-		problemDetail := models.ProblemDetails{
-			Status: http.StatusForbidden,
-			Cause:  "BINDING_ALREADY_EXISTS",
-			Detail: "Existing PCF binding information stored in BSF for the indicated combination",
-		}
-		c.JSON(http.StatusForbidden, problemDetail)
+	bindingId, err := bsfContext.BsfSelf.CreatePcfBinding(binding)
+	if err != nil {
+		writeBindingError(c, err)
 		return
 	}
-
-	// Create new binding
-	bindingId := bsfContext.BsfSelf.CreatePcfBinding(binding)
 
 	// Update metrics
 	business.IncrPCFBindingGauge(business.PCF_BINDING_TYPE_VALUE)
@@ -208,7 +190,14 @@ func GetPCFBindings(c *gin.Context) {
 	}
 
 	// Query bindings
-	bindings := bsfContext.BsfSelf.QueryPcfBindings(supi, gpsi, dnn, ipv4Addr, ipv6Prefix, macAddr48, ipDomain, snssai)
+	bindings, err := bsfContext.BsfSelf.QueryPcfBindings(db.PcfBindingQuery{
+		Supi: supi, Gpsi: gpsi, Dnn: dnn, Ipv4Addr: ipv4Addr, Ipv6Prefix: ipv6Prefix,
+		MacAddr48: macAddr48, IpDomain: ipDomain, Snssai: snssai,
+	})
+	if err != nil {
+		writeBindingError(c, err)
+		return
+	}
 
 	// Update metrics
 	if len(bindings) > 0 {
@@ -284,14 +273,9 @@ func GetIndPCFBinding(c *gin.Context) {
 	}
 
 	// Get binding by ID
-	binding, exists := bsfContext.BsfSelf.GetPcfBinding(bindingId)
-	if !exists {
-		problemDetail := models.ProblemDetails{
-			Status: http.StatusNotFound,
-			Cause:  "RESOURCE_NOT_FOUND",
-			Detail: "PCF binding not found",
-		}
-		c.JSON(http.StatusNotFound, problemDetail)
+	binding, err := bsfContext.BsfSelf.GetPcfBinding(bindingId)
+	if err != nil {
+		writeBindingError(c, err)
 		return
 	}
 
@@ -335,7 +319,7 @@ func DeleteIndPCFBinding(c *gin.Context) {
 
 	bindingId := c.Param("bindingId")
 
-	if bsfContext.BsfSelf.DeletePcfBinding(bindingId) {
+	if err := bsfContext.BsfSelf.DeletePcfBinding(bindingId); err == nil {
 		// Update metrics
 		business.DecrPCFBindingGauge(business.PCF_BINDING_TYPE_VALUE)
 		business.IncrPCFBindingEventCounter(
@@ -350,11 +334,7 @@ func DeleteIndPCFBinding(c *gin.Context) {
 			business.BINDING_EVENT_DELETE_VALUE,
 			business.RESULT_FAILURE_VALUE,
 		)
-		problemDetail := models.ProblemDetails{
-			Status: http.StatusNotFound,
-			Cause:  "RESOURCE_NOT_FOUND",
-		}
-		c.JSON(http.StatusNotFound, problemDetail)
+		writeBindingError(c, err)
 	}
 }
 
@@ -374,58 +354,51 @@ func UpdateIndPCFBinding(c *gin.Context) {
 		return
 	}
 
-	binding, exists := bsfContext.BsfSelf.GetPcfBinding(bindingId)
-	if !exists {
+	binding, err := bsfContext.BsfSelf.UpdatePcfBinding(bindingId, func(binding *bsfContext.PcfBinding) {
+		// Apply patch
+		if patchRequest.Ipv4Addr != "" {
+			binding.Ipv4Addr = util.StringToPtr(patchRequest.Ipv4Addr)
+		}
+		if patchRequest.IpDomain != "" {
+			binding.IpDomain = util.StringToPtr(patchRequest.IpDomain)
+		}
+		if patchRequest.Ipv6Prefix != "" {
+			binding.Ipv6Prefix = util.StringToPtr(patchRequest.Ipv6Prefix)
+		}
+		if patchRequest.AddIpv6Prefixes != nil {
+			binding.AddIpv6Prefixes = patchRequest.AddIpv6Prefixes
+		}
+		if patchRequest.MacAddr48 != "" {
+			binding.MacAddr48 = util.StringToPtr(patchRequest.MacAddr48)
+		}
+		if patchRequest.AddMacAddrs != nil {
+			binding.AddMacAddrs = patchRequest.AddMacAddrs
+		}
+		if patchRequest.PcfId != "" {
+			binding.PcfId = util.StringToPtr(patchRequest.PcfId)
+		}
+		if patchRequest.PcfFqdn != "" {
+			binding.PcfFqdn = util.StringToPtr(patchRequest.PcfFqdn)
+		}
+		if patchRequest.PcfIpEndPoints != nil {
+			binding.PcfIpEndPoints = patchRequest.PcfIpEndPoints
+		}
+		if patchRequest.PcfDiamHost != "" {
+			binding.PcfDiamHost = util.StringToPtr(patchRequest.PcfDiamHost)
+		}
+		if patchRequest.PcfDiamRealm != "" {
+			binding.PcfDiamRealm = util.StringToPtr(patchRequest.PcfDiamRealm)
+		}
+	})
+	if err != nil {
 		business.IncrPCFBindingEventCounter(
 			business.PCF_BINDING_TYPE_VALUE,
 			business.BINDING_EVENT_UPDATE_VALUE,
 			business.RESULT_FAILURE_VALUE,
 		)
-		problemDetail := models.ProblemDetails{
-			Status: http.StatusNotFound,
-			Cause:  "RESOURCE_NOT_FOUND",
-		}
-		c.JSON(http.StatusNotFound, problemDetail)
+		writeBindingError(c, err)
 		return
 	}
-
-	// Apply patch
-	if patchRequest.Ipv4Addr != "" {
-		binding.Ipv4Addr = util.StringToPtr(patchRequest.Ipv4Addr)
-	}
-	if patchRequest.IpDomain != "" {
-		binding.IpDomain = util.StringToPtr(patchRequest.IpDomain)
-	}
-	if patchRequest.Ipv6Prefix != "" {
-		binding.Ipv6Prefix = util.StringToPtr(patchRequest.Ipv6Prefix)
-	}
-	if patchRequest.AddIpv6Prefixes != nil {
-		binding.AddIpv6Prefixes = patchRequest.AddIpv6Prefixes
-	}
-	if patchRequest.MacAddr48 != "" {
-		binding.MacAddr48 = util.StringToPtr(patchRequest.MacAddr48)
-	}
-	if patchRequest.AddMacAddrs != nil {
-		binding.AddMacAddrs = patchRequest.AddMacAddrs
-	}
-	if patchRequest.PcfId != "" {
-		binding.PcfId = util.StringToPtr(patchRequest.PcfId)
-	}
-	if patchRequest.PcfFqdn != "" {
-		binding.PcfFqdn = util.StringToPtr(patchRequest.PcfFqdn)
-	}
-	if patchRequest.PcfIpEndPoints != nil {
-		binding.PcfIpEndPoints = patchRequest.PcfIpEndPoints
-	}
-	if patchRequest.PcfDiamHost != "" {
-		binding.PcfDiamHost = util.StringToPtr(patchRequest.PcfDiamHost)
-	}
-	if patchRequest.PcfDiamRealm != "" {
-		binding.PcfDiamRealm = util.StringToPtr(patchRequest.PcfDiamRealm)
-	}
-
-	// Update binding
-	bsfContext.BsfSelf.UpdatePcfBinding(bindingId, binding)
 
 	// Update metrics
 	business.IncrPCFBindingEventCounter(
@@ -466,4 +439,18 @@ func UpdateIndPCFBinding(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, response)
+}
+
+func writeBindingError(c *gin.Context, err error) {
+	status, cause, detail := http.StatusServiceUnavailable, "SYSTEM_FAILURE", ""
+	switch {
+	case errors.Is(err, db.ErrNotFound):
+		status, cause, detail = http.StatusNotFound, "RESOURCE_NOT_FOUND", "PCF binding not found"
+	case errors.Is(err, db.ErrAlreadyExists):
+		status, cause = http.StatusForbidden, "BINDING_ALREADY_EXISTS"
+		detail = "Existing PCF binding information stored in BSF for the indicated combination"
+	default:
+		logger.ProcLog.Errorf("PCF binding database operation failed: %v", err)
+	}
+	c.JSON(status, models.ProblemDetails{Status: int32(status), Cause: cause, Detail: detail})
 }

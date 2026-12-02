@@ -7,11 +7,13 @@ import (
 	"os"
 	"runtime/debug"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 
 	bsfContext "github.com/free5gc/bsf/internal/context"
+	"github.com/free5gc/bsf/internal/db/dbfactory"
 	"github.com/free5gc/bsf/internal/logger"
 	businessMetrics "github.com/free5gc/bsf/internal/metrics/business"
 	"github.com/free5gc/bsf/internal/sbi"
@@ -35,6 +37,7 @@ type BsfAppInterface interface {
 var BSF BsfAppInterface
 
 type BsfApp struct {
+	storeConfig *factory.DbConfig
 	BsfAppInterface
 
 	cfg    *factory.Config
@@ -57,8 +60,13 @@ func NewApp(ctx context.Context, cfg *factory.Config, tlsKeyLogPath string) (*Bs
 	); err != nil {
 		return nil, err
 	}
+	dbConfig, err := cfg.Configuration.DatabaseConfig()
+	if err != nil {
+		return nil, err
+	}
 	bsf := &BsfApp{
-		cfg: cfg,
+		cfg:         cfg,
+		storeConfig: dbConfig,
 	}
 	bsf.SetLogEnable(cfg.Logger.Enable)
 	bsf.SetLogLevel(cfg.Logger.Level)
@@ -70,7 +78,6 @@ func NewApp(ctx context.Context, cfg *factory.Config, tlsKeyLogPath string) (*Bs
 	bsf.bsfCtx = bsfContext.BsfSelf
 
 	// Initialize consumer
-	var err error
 	if bsf.consumer, err = consumer.NewConsumer(bsf); err != nil {
 		return nil, fmt.Errorf("failed to initialize consumer: %w", err)
 	}
@@ -197,13 +204,19 @@ func (a *BsfApp) Start() {
 		logger.MainLog.Warnf("Config version error: %v", err)
 	}
 
-	// Initialize MongoDB connection
-	if mongoErr := a.bsfCtx.ConnectMongoDB(a.ctx); mongoErr != nil {
-		logger.MainLog.Warnf("MongoDB connection failed: %+v", mongoErr)
-	} else {
-		// Load existing bindings from MongoDB
-		if loadErr := a.bsfCtx.LoadPcfBindingsFromMongoDB(); loadErr != nil {
-			logger.MainLog.Warnf("Failed to load PCF bindings from MongoDB: %+v", loadErr)
+	if a.storeConfig != nil {
+		dbCtx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+		store, err := dbfactory.Open(dbCtx, a.storeConfig)
+		cancel()
+		if err != nil {
+			logger.MainLog.Warnf("BSF database connection failed, using memory: %v", err)
+		} else {
+			a.bsfCtx.SetBindingStore(store)
+			loadCtx, stop := context.WithTimeout(a.ctx, 30*time.Second)
+			if err = a.bsfCtx.LoadPcfBindings(loadCtx); err != nil {
+				logger.MainLog.Warnf("load PCF bindings: %v", err)
+			}
+			stop()
 		}
 	}
 
@@ -324,11 +337,10 @@ func (a *BsfApp) terminateProcedure() {
 		}
 	}
 
-	// Disconnect from MongoDB
-	if a.bsfCtx != nil {
-		if err := a.bsfCtx.DisconnectMongoDB(); err != nil {
-			logger.MainLog.Errorf("Error disconnecting from MongoDB: %+v", err)
-		}
+	closeCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	if err := a.bsfCtx.CloseBindingStore(closeCtx); err != nil {
+		logger.MainLog.Errorf("close BSF database: %v", err)
 	}
 
 	logger.MainLog.Info("BSF termination complete")
