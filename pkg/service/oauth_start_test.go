@@ -38,8 +38,12 @@ func TestStartRejectsMissingNRFCertificate(t *testing.T) {
 	gock.New(cfg.Configuration.NrfUri).
 		Put("/nnrf-nfm/v1/nf-instances/" + app.Context().NfId).
 		Reply(http.StatusCreated).
-		JSON(map[string]any{"nfInstanceId": app.Context().NfId, "nfType": "BSF",
-			"nfStatus": "REGISTERED", "customInfo": map[string]bool{"oauth2": true}})
+		JSON(map[string]any{
+			"nfInstanceId": app.Context().NfId,
+			"nfType":       "BSF",
+			"nfStatus":     "REGISTERED",
+			"customInfo":   map[string]bool{"oauth2": true},
+		})
 	if err = app.Start(); err == nil || !strings.Contains(err.Error(), "missing.pem") || !gock.IsDone() {
 		t.Fatalf("startup error = %v, registration handled = %v", err, gock.IsDone())
 	}

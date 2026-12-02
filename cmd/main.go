@@ -21,6 +21,13 @@ import (
 var BSF *service.BsfApp
 
 func main() {
+	if err := run(); err != nil {
+		fmt.Fprintf(os.Stderr, "BSF Run Error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	defer func() {
 		if p := recover(); p != nil {
 			// Print stack for panic to log. Fatalf() will let program exit.
@@ -44,10 +51,7 @@ func main() {
 			Usage:   "Output NF log to `FILE`",
 		},
 	}
-	if err := app.Run(os.Args); err != nil {
-		fmt.Fprintf(os.Stderr, "BSF Run Error: %v\n", err)
-		os.Exit(1)
-	}
+	return app.Run(os.Args)
 }
 
 func action(cliCtx *cli.Context) error {

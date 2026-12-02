@@ -34,7 +34,7 @@ func TestManagementRouteOAuth(t *testing.T) {
 	addManagementService(router, bsf)
 	request := func(status int, challenge string, headers ...string) {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, "/nbsf-management/v1/", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/nbsf-management/v1/", nil)
 		for _, h := range headers {
 			req.Header.Add("Authorization", h)
 		}

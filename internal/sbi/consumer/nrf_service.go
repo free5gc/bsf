@@ -44,8 +44,8 @@ func (s *nnrfService) SendRegisterNFInstance(ctx context.Context) (*models.Nrf_N
 
 		res, err := client.NFInstanceIDDocumentApi.RegisterNFInstance(ctx, request)
 		if err == nil && res != nil {
-			if err := s.consumer.Context().ApplyNRFPolicy(res.Nrf_NFMgmt_NFProfile); err != nil {
-				return nil, err
+			if policyErr := s.consumer.Context().ApplyNRFPolicy(res.Nrf_NFMgmt_NFProfile); policyErr != nil {
+				return nil, policyErr
 			}
 			s.heartbeatTimer = 0
 			if res.Nrf_NFMgmt_NFProfile != nil {
