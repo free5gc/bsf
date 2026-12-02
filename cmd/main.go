@@ -45,7 +45,8 @@ func main() {
 		},
 	}
 	if err := app.Run(os.Args); err != nil {
-		fmt.Printf("BSF Run Error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "BSF Run Error: %v\n", err)
+		os.Exit(1)
 	}
 }
 
@@ -78,9 +79,7 @@ func action(cliCtx *cli.Context) error {
 	}
 	BSF = bsf
 
-	bsf.Start()
-
-	return nil
+	return bsf.Start()
 }
 
 func initLogFile(logNfPath []string) (string, error) {
