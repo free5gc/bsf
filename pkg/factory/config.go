@@ -43,6 +43,7 @@ type Info struct {
 }
 
 type Configuration struct {
+	Db              *DbConfig      `yaml:"db,omitempty" valid:"-"`
 	ReadIdleTimeout *time.Duration `yaml:"readIdleTimeout,omitempty" valid:"optional"`
 	PingTimeout     *time.Duration `yaml:"pingTimeout,omitempty" valid:"optional"`
 	IdleTimeout     *time.Duration `yaml:"idleTimeout,omitempty" valid:"optional"`
