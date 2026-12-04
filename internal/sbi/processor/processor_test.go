@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 
 	bsfContext "github.com/free5gc/bsf/internal/context"
 	"github.com/free5gc/bsf/internal/sbi/processor"
@@ -89,8 +90,9 @@ func TestCreatePCFBindingWhenPersistenceFails(t *testing.T) {
 			MongoDB: &factory.MongoDB{Name: "bsf"},
 		},
 	}
-	disconnected, err := mongo.NewClient()
+	disconnected, err := mongo.Connect(t.Context(), options.Client().ApplyURI("mongodb://127.0.0.1:1"))
 	require.NoError(t, err)
+	require.NoError(t, disconnected.Disconnect(t.Context()))
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -108,7 +110,7 @@ func TestCreatePCFBindingWhenPersistenceFails(t *testing.T) {
 				PcfBindings:   make(map[string]*bsfContext.PcfBinding),
 			}
 			bsfContext.InitBsfContext()
-			req := httptest.NewRequest(http.MethodPost, "/pcfBindings", bytes.NewBufferString(
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/pcfBindings", bytes.NewBufferString(
 				`{"dnn":"persistence-test","snssai":{"sst":1},"ipv4Addr":"192.0.2.1"}`,
 			))
 			req.Header.Set("Content-Type", "application/json")
