@@ -66,10 +66,11 @@ type BSFContext struct {
 	NrfUri       string
 
 	// MongoDB
-	MongoDBName   string
-	MongoDBUrl    string
-	MongoClient   *mongo.Client
-	MongoDatabase *mongo.Database
+	MongoDBName     string
+	MongoDBUrl      string
+	MongoClient     *mongo.Client
+	MongoDatabase   *mongo.Database
+	mongoConfigured bool
 
 	// BSF Business Logic
 	PcfBindings      map[string]*PcfBinding      // bindingId -> PcfBinding
@@ -189,7 +190,8 @@ func InitBsfContext() {
 		logger.CtxLog.Warn("NRF Uri is empty! BSF will not register to NRF")
 	}
 
-	if configuration.MongoDB == nil {
+	BsfSelf.mongoConfigured = configuration.MongoDB != nil
+	if !BsfSelf.mongoConfigured {
 		logger.CtxLog.Warn("MongoDB is nil")
 	} else {
 		BsfSelf.MongoDBName = configuration.MongoDB.Name
@@ -240,9 +242,13 @@ func (c *BSFContext) DisconnectMongoDB() error {
 }
 
 // PCF Binding Management
-func (c *BSFContext) CreatePcfBinding(binding *PcfBinding) string {
+func (c *BSFContext) CreatePcfBinding(binding *PcfBinding) (string, error) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
+
+	if c.MongoDatabase == nil && c.mongoConfigured {
+		return "", fmt.Errorf("MongoDB is configured but not connected")
+	}
 
 	bindingId := uuid.New().String()
 	binding.BindingId = bindingId
@@ -257,28 +263,19 @@ func (c *BSFContext) CreatePcfBinding(binding *PcfBinding) string {
 	}
 	binding.IsActive = true
 
-	// Store in memory for fast access
-	c.PcfBindings[bindingId] = binding
-
-	// Persist to MongoDB
 	if c.MongoDatabase != nil {
 		collection := c.MongoDatabase.Collection(PCF_BINDINGS_COLLECTION)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		logger.CtxLog.Debugf("Attempting to insert PCF binding to MongoDB: %s", bindingId)
-		result, err := collection.InsertOne(ctx, binding)
-		if err != nil {
-			logger.CtxLog.Errorf("Failed to insert PCF binding to MongoDB: %+v", err)
-		} else {
-			logger.CtxLog.Infof("PCF binding persisted to MongoDB with ID: %s, InsertedID: %v", bindingId, result.InsertedID)
+		if _, err := collection.InsertOne(ctx, binding); err != nil {
+			return "", fmt.Errorf("persist PCF binding to MongoDB: %w", err)
 		}
-	} else {
-		logger.CtxLog.Warnf("MongoDB database is nil, cannot persist PCF binding: %s", bindingId)
 	}
 
+	c.PcfBindings[bindingId] = binding
 	logger.CtxLog.Debugf("Created PCF binding with ID: %s", bindingId)
-	return bindingId
+	return bindingId, nil
 }
 
 func (c *BSFContext) GetPcfBinding(bindingId string) (*PcfBinding, bool) {

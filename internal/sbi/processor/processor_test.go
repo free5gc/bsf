@@ -14,9 +14,13 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 
 	bsfContext "github.com/free5gc/bsf/internal/context"
 	"github.com/free5gc/bsf/internal/sbi/processor"
+	"github.com/free5gc/bsf/pkg/factory"
 	"github.com/free5gc/openapi/models"
 )
 
@@ -71,6 +75,57 @@ func TestCreatePCFBinding(t *testing.T) {
 	assert.Contains(t, location, "/nbsf-management/v1/pcfBindings/")
 }
 
+func TestCreatePCFBindingWhenPersistenceFails(t *testing.T) {
+	previousConfig := factory.BsfConfig
+	previousContext := bsfContext.BsfSelf
+	t.Cleanup(func() {
+		factory.BsfConfig = previousConfig
+		bsfContext.BsfSelf = previousContext
+	})
+
+	factory.BsfConfig = &factory.Config{
+		Info: &factory.Info{},
+		Configuration: &factory.Configuration{
+			Sbi:     &factory.Sbi{},
+			MongoDB: &factory.MongoDB{Name: "bsf"},
+		},
+	}
+	disconnected, err := mongo.Connect(t.Context(), options.Client().ApplyURI("mongodb://127.0.0.1:1"))
+	require.NoError(t, err)
+	require.NoError(t, disconnected.Disconnect(t.Context()))
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.POST("/pcfBindings", processor.CreatePCFBinding)
+	for _, tt := range []struct {
+		name     string
+		database *mongo.Database
+	}{
+		{name: "configured database unavailable"},
+		{name: "insert fails", database: disconnected.Database("bsf")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			bsfContext.BsfSelf = &bsfContext.BSFContext{
+				MongoDatabase: tt.database,
+				PcfBindings:   make(map[string]*bsfContext.PcfBinding),
+			}
+			bsfContext.InitBsfContext()
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/pcfBindings", bytes.NewBufferString(
+				`{"dnn":"persistence-test","snssai":{"sst":1},"ipv4Addr":"192.0.2.1"}`,
+			))
+			req.Header.Set("Content-Type", "application/json")
+			rr := httptest.NewRecorder()
+
+			router.ServeHTTP(rr, req)
+
+			assert.Equal(t, http.StatusInternalServerError, rr.Code)
+			assert.JSONEq(t, `{"status":500,"cause":"SYSTEM_FAILURE"}`, rr.Body.String())
+			assert.Empty(t, rr.Header().Get("Location"))
+			assert.Empty(t, bsfContext.BsfSelf.PcfBindings)
+		})
+	}
+}
+
 func TestGetPCFBindings(t *testing.T) {
 	// Initialize BSF context
 	bsfContext.InitBsfContext()
@@ -82,7 +137,8 @@ func TestGetPCFBindings(t *testing.T) {
 		Supi:    stringPtr("imsi-208930000000001"),
 		PcfFqdn: stringPtr("pcf.free5gc.org"),
 	}
-	bindingId := bsfContext.BsfSelf.CreatePcfBinding(binding)
+	bindingId, err := bsfContext.BsfSelf.CreatePcfBinding(binding)
+	require.NoError(t, err)
 
 	// Set up Gin router
 	gin.SetMode(gin.TestMode)
@@ -128,7 +184,8 @@ func TestDeleteIndPCFBinding(t *testing.T) {
 		Supi:    stringPtr("imsi-208930000000001"),
 		PcfFqdn: stringPtr("pcf.free5gc.org"),
 	}
-	bindingId := bsfContext.BsfSelf.CreatePcfBinding(binding)
+	bindingId, err := bsfContext.BsfSelf.CreatePcfBinding(binding)
+	require.NoError(t, err)
 
 	// Set up Gin router
 	gin.SetMode(gin.TestMode)
