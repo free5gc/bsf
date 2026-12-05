@@ -44,6 +44,9 @@ func (s *nnrfService) SendRegisterNFInstance(ctx context.Context) (*models.Nrf_N
 
 		res, err := client.NFInstanceIDDocumentApi.RegisterNFInstance(ctx, request)
 		if err == nil && res != nil {
+			if policyErr := s.consumer.Context().ApplyNRFPolicy(res.Nrf_NFMgmt_NFProfile); policyErr != nil {
+				return nil, policyErr
+			}
 			s.heartbeatTimer = 0
 			if res.Nrf_NFMgmt_NFProfile != nil {
 				s.heartbeatTimer = res.Nrf_NFMgmt_NFProfile.HeartBeatTimer
@@ -90,6 +93,10 @@ func (s *nnrfService) SendUpdateNFInstance(ctx context.Context, patchItems []mod
 		RequestBody:  patchItems,
 	}
 
+	ctx, err = s.consumer.Context().NRFManagementContext(ctx)
+	if err != nil {
+		return nf, nil, err
+	}
 	res, err := s.nfManagementClient().NFInstanceIDDocumentApi.UpdateNFInstance(ctx, request)
 	if err != nil {
 		var apiErr openapi.GenericOpenAPIError
@@ -115,7 +122,11 @@ func (s *nnrfService) SendDeregisterNFInstance() (*models.ProblemDetails, error)
 		NfInstanceID: &nfId,
 	}
 
-	_, err := s.nfManagementClient().NFInstanceIDDocumentApi.DeregisterNFInstance(context.TODO(), request)
+	ctx, err := s.consumer.Context().NRFManagementContext(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	_, err = s.nfManagementClient().NFInstanceIDDocumentApi.DeregisterNFInstance(ctx, request)
 	if err != nil {
 		logger.ConsLog.Warnf("BSF deregistration from NRF failed[%v]", err)
 		return nil, err
