@@ -30,8 +30,11 @@ func (s *nnrfService) nfManagementClient() *Nnrf_NFManagement.APIClient {
 }
 
 // SendRegisterNFInstance PUTs the BSF profile on its own instance ID (3GPP TS 29.510 clause 5.2.2.2.2) until it
-// succeeds or ctx is done, and keeps the heartBeatTimer the NRF assigned.
-func (s *nnrfService) SendRegisterNFInstance(ctx context.Context) (*models.Nrf_NFMgmt_NFProfile, error) {
+// succeeds or ctx is done, and keeps the heartBeatTimer the NRF assigned. Only the startup call may pass
+// applyOAuth2: it writes OAuth2Required unsynchronized.
+func (s *nnrfService) SendRegisterNFInstance(
+	ctx context.Context, applyOAuth2 bool,
+) (*models.Nrf_NFMgmt_NFProfile, error) {
 	client := s.nfManagementClient()
 
 	for {
@@ -53,6 +56,9 @@ func (s *nnrfService) SendRegisterNFInstance(ctx context.Context) (*models.Nrf_N
 				logger.ConsLog.Infof("BSF registration to NRF updated")
 			} else {
 				logger.ConsLog.Infof("BSF registration to NRF successful, resource: %s", res.Location)
+			}
+			if oauthErr := s.applyOAuth2Setting(res.Nrf_NFMgmt_NFProfile, applyOAuth2); oauthErr != nil {
+				return nil, oauthErr
 			}
 			return res.Nrf_NFMgmt_NFProfile, nil
 		}
@@ -77,6 +83,28 @@ func (s *nnrfService) SendRegisterNFInstance(ctx context.Context) (*models.Nrf_N
 		case <-time.After(registerRetryInterval):
 		}
 	}
+}
+
+// applyOAuth2Setting adopts the oauth2 custom info the NRF answered to the NFRegister PUT.
+func (s *nnrfService) applyOAuth2Setting(nf *models.Nrf_NFMgmt_NFProfile, applyOAuth2 bool) error {
+	oauth2 := false
+	if nf != nil {
+		if customInfo, isMap := nf.CustomInfo.(map[string]interface{}); isMap {
+			if v, ok := customInfo["oauth2"].(bool); ok {
+				oauth2 = v
+				logger.ConsLog.Infoln("OAuth2 setting receive from NRF:", oauth2)
+			}
+		}
+	}
+
+	bsfSelf := s.consumer.Context()
+	if applyOAuth2 {
+		return bsfSelf.SetOAuth2Required(oauth2)
+	}
+	if oauth2 != bsfSelf.OAuth2Required {
+		logger.ConsLog.Warnf("NRF OAuth2 setting changed to %v, restart BSF to apply it", oauth2)
+	}
+	return nil
 }
 
 // SendUpdateNFInstance sends an NFUpdate PATCH to the NRF, honoring ctx. The raw err comes back alongside any

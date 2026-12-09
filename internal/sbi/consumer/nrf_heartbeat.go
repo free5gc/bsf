@@ -19,7 +19,7 @@ func (r nrfRegistrar) UpdateNFInstance(ctx context.Context, patchItems []models.
 }
 
 func (r nrfRegistrar) RegisterNFInstance(ctx context.Context) (int32, error) {
-	if _, err := r.s.SendRegisterNFInstance(ctx); err != nil {
+	if _, err := r.s.SendRegisterNFInstance(ctx, false); err != nil {
 		return 0, err
 	}
 	// Written by SendRegisterNFInstance on this goroutine.

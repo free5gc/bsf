@@ -112,7 +112,7 @@ func TestSendRegisterNFInstanceKeepsHeartbeatTimer(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
-			if _, err := c.SendRegisterNFInstance(ctx); err != nil {
+			if _, err := c.SendRegisterNFInstance(ctx, false); err != nil {
 				t.Fatalf("SendRegisterNFInstance: %v", err)
 			}
 			if !gock.IsDone() {
@@ -142,7 +142,7 @@ func TestSendRegisterNFInstanceRetriesUntilSuccess(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		if _, err := c.SendRegisterNFInstance(ctx); err != nil {
+		if _, err := c.SendRegisterNFInstance(ctx, false); err != nil {
 			t.Fatalf("SendRegisterNFInstance: %v", err)
 		}
 		if !gock.IsDone() {
@@ -169,7 +169,7 @@ func TestSendRegisterNFInstanceStopsOnCancel(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		defer cancel()
 
-		if _, err := c.SendRegisterNFInstance(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		if _, err := c.SendRegisterNFInstance(ctx, false); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("err = %v, want context.DeadlineExceeded", err)
 		}
 	})
