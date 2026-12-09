@@ -117,6 +117,39 @@ func TestGetPCFBindings(t *testing.T) {
 	bsfContext.BsfSelf.DeletePcfBinding(bindingId)
 }
 
+func TestGetPCFBindingsQueryValidation(t *testing.T) {
+	bsfContext.InitBsfContext()
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.GET("/pcfBindings", processor.GetPCFBindings)
+
+	testCases := []struct {
+		name  string
+		query string
+	}{
+		{"no query parameters", ""},
+		{"supi only", "?supi=imsi-208930000000001"},
+		{"gpsi only", "?gpsi=msisdn-0900000000"},
+		{"dnn only", "?dnn=internet"},
+		{"snssai and dnn without ue identity", `?dnn=internet&snssai={"sst":1}`},
+		{"more than one ue address", "?ipv4Addr=10.60.0.1&macAddr48=00-11-22-33-44-55"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(
+				context.Background(), http.MethodGet, "/pcfBindings"+tc.query, nil)
+			assert.NoError(t, err)
+
+			rr := httptest.NewRecorder()
+			router.ServeHTTP(rr, req)
+
+			assert.Equal(t, http.StatusBadRequest, rr.Code)
+		})
+	}
+}
+
 func TestDeleteIndPCFBinding(t *testing.T) {
 	// Initialize BSF context
 	bsfContext.InitBsfContext()
