@@ -7,6 +7,7 @@ package context
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/free5gc/bsf/internal/logger"
 	"github.com/free5gc/bsf/pkg/factory"
 	"github.com/free5gc/openapi/models"
+	"github.com/free5gc/openapi/oauth"
 	"github.com/free5gc/util/serviceuri"
 )
 
@@ -55,15 +57,24 @@ func init() {
 	BsfSelf.ShutdownChannel = make(chan bool, 1)
 }
 
+type NFContext interface {
+	AuthorizationCheck(token string, serviceName models.Nrf_NFMgmt_ServiceName) error
+}
+
+var _ NFContext = &BSFContext{}
+
 type BSFContext struct {
-	mutex        sync.RWMutex
-	NfId         string
-	Name         string
-	UriScheme    string
-	RegisterIPv4 string
-	SBIPort      int
-	BindingIPv4  string
-	NrfUri       string
+	mutex           sync.RWMutex
+	NfId            string
+	Name            string
+	UriScheme       string
+	RegisterIPv4    string
+	SBIPort         int
+	BindingIPv4     string
+	NrfUri          string
+	NrfCertPem      string
+	NrfNfInstanceID string
+	OAuth2Required  bool
 
 	// MongoDB
 	MongoDBName   string
@@ -185,6 +196,7 @@ func InitBsfContext() {
 
 	if configuration.NrfUri != "" {
 		BsfSelf.NrfUri = configuration.NrfUri
+		BsfSelf.NrfCertPem = configuration.NrfCertPem
 	} else {
 		logger.CtxLog.Warn("NRF Uri is empty! BSF will not register to NRF")
 	}
@@ -984,4 +996,40 @@ func (c *BSFContext) GetBsfProfile() models.Nrf_NFMgmt_NFProfile {
 	nfProfile.NfServices = append(nfProfile.NfServices, bsfMgmtService)
 
 	return nfProfile
+}
+
+// SetOAuth2Required applies the oauth2 setting from the NRF registration response.
+func (c *BSFContext) SetOAuth2Required(required bool) error {
+	if !required {
+		c.OAuth2Required = false
+		c.NrfNfInstanceID = ""
+		return nil
+	}
+	if strings.TrimSpace(c.NrfCertPem) == "" {
+		return fmt.Errorf("OAuth2 enabled but NRF certificate path is empty")
+	}
+	if strings.TrimSpace(c.NrfUri) == "" {
+		return fmt.Errorf("OAuth2 enabled but NRF URI is empty")
+	}
+	nrfNfInstanceID, err := oauth.NFInstanceIDFromCertificate(c.NrfCertPem)
+	if err != nil {
+		return fmt.Errorf("derive trusted NRF instance ID from certificate: %w", err)
+	}
+	c.NrfNfInstanceID = nrfNfInstanceID
+	c.OAuth2Required = true
+	return nil
+}
+
+// AuthorizationCheck validates the OAuth2 access token of an inbound request
+// (3GPP TS 33.501 clause 13.4.1, TS 29.500 clause 6.7).
+func (c *BSFContext) AuthorizationCheck(token string, serviceName models.Nrf_NFMgmt_ServiceName) error {
+	if !c.OAuth2Required {
+		logger.UtilLog.Debugf("BSFContext::AuthorizationCheck: OAuth2 not required")
+		return nil
+	}
+
+	logger.UtilLog.Debugf("BSFContext::AuthorizationCheck: tokenPresent[%t] serviceName[%s]", token != "", serviceName)
+	return oauth.VerifyOAuth(token, string(serviceName), oauth.AudiencePolicy{
+		NFInstanceID: c.NfId, NFType: models.Nrf_NFMgmt_NFType_BSF,
+	}, c.NrfNfInstanceID, c.NrfCertPem)
 }
