@@ -184,6 +184,19 @@ func GetPCFBindings(c *gin.Context) {
 		return
 	}
 
+	// Without a UE address, the query is only valid as a same-PCF-selection query
+	// (SamePcf feature, 3GPP TS 29.521 clause 5.8): SUPI or GPSI, and DNN, shall be present.
+	if nonEmptyParams == 0 && ((supi == "" && gpsi == "") || dnn == "") {
+		problemDetail := models.ProblemDetails{
+			Status: http.StatusBadRequest,
+			Cause:  "MANDATORY_QUERY_PARAM_MISSING",
+			Detail: "One of ipv4Addr, ipv6Prefix or macAddr48 shall be present, " +
+				"or SUPI/GPSI and DNN for same PCF selection (3GPP TS 29.521)",
+		}
+		c.JSON(http.StatusBadRequest, problemDetail)
+		return
+	}
+
 	// NOTE 2: The query parameter ipDomain, if applicable, shall be present with query parameter ipv4Addr
 	if ipDomain != "" && ipv4Addr == "" {
 		problemDetail := models.ProblemDetails{
