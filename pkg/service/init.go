@@ -224,18 +224,24 @@ func (a *BsfApp) Start() {
 			a.cfg.GetMetricsScheme(), a.cfg.GetMetricsBindingAddr())
 	}
 
-	// Register with NRF - moved to consumer
-	go func() {
-		defer close(a.registerDone)
-		if err := a.consumer.RegisterWithNRF(a.ctx); err != nil {
-			logger.MainLog.Errorf("BSF register to NRF Error: %+v", err)
-		} else {
-			logger.MainLog.Infof("BSF successfully registered with NRF")
-			// Only a registered profile has something to keep alive. The shutdown listener still holds a.wg here,
-			// so the heartbeat can join it.
-			a.consumer.StartHeartbeat(a.ctx, &a.wg)
+	// Register with NRF before serving SBI requests: the registration response decides whether
+	// OAuth2 is enforced on nbsf-management (3GPP TS 33.501 clause 13.4.1), so no request may be
+	// served before OAuth2Required is set. RegisterWithNRF retries until it succeeds; it only fails
+	// when the BSF is shutting down or the OAuth2 setting cannot be applied.
+	regErr := a.consumer.RegisterWithNRF(a.ctx)
+	close(a.registerDone)
+	if regErr != nil {
+		if a.ctx.Err() != nil {
+			logger.MainLog.Infof("BSF register to NRF aborted: %v", regErr)
+			a.WaitRoutineStopped()
+			return
 		}
-	}()
+		logger.MainLog.Fatalf("BSF register to NRF Error: %+v", regErr)
+	}
+	logger.MainLog.Infof("BSF successfully registered with NRF")
+	// Only a registered profile has something to keep alive. The shutdown listener still holds a.wg here,
+	// so the heartbeat can join it.
+	a.consumer.StartHeartbeat(a.ctx, &a.wg)
 
 	if err := a.sbiServer.Run(a.ctx, &a.wg); err != nil {
 		logger.MainLog.Fatalf("Run SBI server failed: %+v", err)
