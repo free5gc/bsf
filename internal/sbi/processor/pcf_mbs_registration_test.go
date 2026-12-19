@@ -111,4 +111,10 @@ func TestMbsRegistration(t *testing.T) {
 	require.True(t, ctx.DeletePcfMbsBinding(id))
 	require.Equal(t, http.StatusCreated, post(created[0].Body.String()).Code)
 	require.Len(t, ctx.PcfMbsBindings, 2)
+
+	const ssm = `{"mbsSessionId":{"ssm":{"sourceIpAddr":{"ipv4Addr":"192.0.2.1"},` +
+		`"destIpAddr":{"ipv4Addr":"232.0.0.1"}}},"pcfFqdn":"ssm.example.org"}`
+	require.Equal(t, http.StatusCreated, post(ssm).Code)
+	require.Equal(t, http.StatusForbidden, post(ssm).Code)
+	require.Equal(t, http.StatusCreated, post(strings.Replace(ssm, "232.0.0.1", "232.0.0.2", 1)).Code)
 }

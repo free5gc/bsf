@@ -1,14 +1,9 @@
 package context
 
-import (
-	"reflect"
+import "github.com/free5gc/openapi/models"
 
-	"github.com/free5gc/openapi/models"
-)
-
-func mbsSessionIdEquals(id1, id2 *models.MbsSessionId) bool {
-	// TMGI and SSM are pointers in the generated model. Compare their values.
-	return reflect.DeepEqual(id1, id2)
+func equalOptional[T comparable](a, b *T) bool {
+	return a == b || (a != nil && b != nil && *a == *b)
 }
 
 // PatchPcfMbsBinding replaces fields on a private copy. Readers, including

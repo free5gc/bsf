@@ -929,6 +929,24 @@ func snssaiEquals(snssai1, snssai2 *models.Snssai) bool {
 	return snssai1.Sst == snssai2.Sst && snssai1.Sd == snssai2.Sd
 }
 
+func mbsSessionIdEquals(id1, id2 *models.MbsSessionId) bool {
+	if id1 == nil && id2 == nil {
+		return true
+	}
+	if id1 == nil || id2 == nil {
+		return false
+	}
+	if id1.Nid != id2.Nid || (id1.Tmgi == nil) != (id2.Tmgi == nil) || (id1.Ssm == nil) != (id2.Ssm == nil) {
+		return false
+	}
+	if a, b := id1.Tmgi, id2.Tmgi; a != nil &&
+		(a.MbsServiceId != b.MbsServiceId || !equalOptional(a.PlmnId, b.PlmnId)) {
+		return false
+	}
+	a, b := id1.Ssm, id2.Ssm
+	return a == nil || (equalOptional(a.SourceIpAddr, b.SourceIpAddr) && equalOptional(a.DestIpAddr, b.DestIpAddr))
+}
+
 // Get BSF NF Profile
 func (c *BSFContext) GetBsfProfile() models.Nrf_NFMgmt_NFProfile {
 	addr := serviceuri.NewAddressing(c.RegisterIPv4)
