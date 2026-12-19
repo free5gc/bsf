@@ -76,6 +76,31 @@ func TestMbsRegistration(t *testing.T) {
 		require.Equal(t, winner.PcfFqdn, problem.PcfFqdn)
 	}
 
+	// A concurrent PATCH publishes a new version without changing a reader's snapshot.
+	before := ctx.PcfMbsBindings[id]
+	router.PATCH(path+"/:bindingId", processor.ModifyIndPCFMbsBinding)
+	for _, patch := range []string{
+		`{"pcfFqdn":"new.example.org"}`,
+		`{"pcfIpEndPoints":[{"ipv4Address":"192.0.2.8"}]}`,
+	} {
+		go func() {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, path+"/"+id, strings.NewReader(patch))
+			req.Header.Set("Content-Type", "application/merge-patch+json")
+			router.ServeHTTP(w, req)
+			results <- w
+		}()
+	}
+	first, second := <-results, <-results
+	require.Equal(t, http.StatusOK, first.Code)
+	require.Equal(t, http.StatusOK, second.Code)
+	require.Equal(t, winner.PcfFqdn, *before.PcfFqdn)
+	require.Empty(t, before.PcfIpEndPoints)
+	updated := post(created[0].Body.String())
+	require.Equal(t, http.StatusForbidden, updated.Code)
+	require.Contains(t, updated.Body.String(), "new.example.org")
+	require.Contains(t, updated.Body.String(), "192.0.2.8")
+
 	other := strings.Replace(session, "000001", "000002", 1)
 	body := `{"mbsSessionId":` + other + `,"pcfIpEndPoints":[{"ipv4Address":"192.0.2.1"}]}`
 	require.Equal(t, http.StatusCreated, post(body).Code)

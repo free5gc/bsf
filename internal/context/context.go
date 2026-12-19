@@ -7,7 +7,6 @@ package context
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"sync"
 	"time"
 
@@ -703,32 +702,6 @@ func (c *BSFContext) CreatePcfMbsBinding(binding *PcfMbsBinding) (string, *PcfMb
 	return bindingId, nil
 }
 
-func (c *BSFContext) GetPcfMbsBinding(bindingId string) (*PcfMbsBinding, bool) {
-	c.mutex.RLock()
-	defer c.mutex.RUnlock()
-
-	binding, exists := c.PcfMbsBindings[bindingId]
-	if !exists {
-		return nil, false
-	}
-	// PATCH replaces fields on its private copy before publishing it under the lock.
-	snapshot := *binding
-	return &snapshot, true
-}
-
-func (c *BSFContext) UpdatePcfMbsBinding(bindingId string, binding *PcfMbsBinding) bool {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
-	if _, exists := c.PcfMbsBindings[bindingId]; exists {
-		binding.BindingId = bindingId
-		c.PcfMbsBindings[bindingId] = binding
-		logger.CtxLog.Debugf("Updated PCF MBS binding with ID: %s", bindingId)
-		return true
-	}
-	return false
-}
-
 func (c *BSFContext) DeletePcfMbsBinding(bindingId string) bool {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
@@ -954,11 +927,6 @@ func snssaiEquals(snssai1, snssai2 *models.Snssai) bool {
 		return false
 	}
 	return snssai1.Sst == snssai2.Sst && snssai1.Sd == snssai2.Sd
-}
-
-func mbsSessionIdEquals(id1, id2 *models.MbsSessionId) bool {
-	// TMGI and SSM are pointers in the generated model. Compare their values.
-	return reflect.DeepEqual(id1, id2)
 }
 
 // Get BSF NF Profile

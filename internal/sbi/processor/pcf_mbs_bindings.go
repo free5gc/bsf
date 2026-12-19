@@ -183,7 +183,7 @@ func ModifyIndPCFMbsBinding(c *gin.Context) {
 		return
 	}
 
-	binding, exists := bsfContext.BsfSelf.GetPcfMbsBinding(bindingId)
+	binding, exists := bsfContext.BsfSelf.PatchPcfMbsBinding(bindingId, &patchRequest)
 	if !exists {
 		business.IncrPCFBindingEventCounter(
 			business.PCF_MBS_BINDING_TYPE_VALUE,
@@ -197,20 +197,6 @@ func ModifyIndPCFMbsBinding(c *gin.Context) {
 		c.JSON(http.StatusNotFound, problemDetail)
 		return
 	}
-
-	// Apply patch
-	if patchRequest.PcfFqdn != "" {
-		binding.PcfFqdn = util.StringToPtr(patchRequest.PcfFqdn)
-	}
-	if patchRequest.PcfIpEndPoints != nil {
-		binding.PcfIpEndPoints = patchRequest.PcfIpEndPoints
-	}
-	if patchRequest.PcfId != "" {
-		binding.PcfId = util.StringToPtr(patchRequest.PcfId)
-	}
-
-	// Update binding
-	bsfContext.BsfSelf.UpdatePcfMbsBinding(bindingId, binding)
 
 	// Update metrics
 	business.IncrPCFBindingEventCounter(
