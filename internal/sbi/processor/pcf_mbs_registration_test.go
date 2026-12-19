@@ -32,6 +32,10 @@ func TestMbsRegistration(t *testing.T) {
 		return w
 	}
 
+	missing := post(`{"pcfFqdn":"pcf.example.org"}`)
+	require.Equal(t, http.StatusBadRequest, missing.Code)
+	require.Empty(t, ctx.PcfMbsBindings)
+
 	// Separate requests decode into different pointers even for identical TMGIs.
 	const session = `{"tmgi":{"mbsServiceId":"000001","plmnId":{"mcc":"208","mnc":"93"}}}`
 	const count = 16

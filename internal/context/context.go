@@ -7,6 +7,7 @@ package context
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"sync"
 	"time"
 
@@ -681,17 +682,25 @@ func (c *BSFContext) DeletePcfForUeBinding(bindingId string) bool {
 	return false
 }
 
-// PCF MBS Binding Management
-func (c *BSFContext) CreatePcfMbsBinding(binding *PcfMbsBinding) string {
+// CreatePcfMbsBinding returns the existing PCF on conflict. A registration
+// and its uniqueness check must be atomic with respect to other registrations.
+func (c *BSFContext) CreatePcfMbsBinding(binding *PcfMbsBinding) (string, *PcfMbsBinding) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
+
+	for _, current := range c.PcfMbsBindings {
+		if mbsSessionIdEquals(current.MbsSessionId, binding.MbsSessionId) {
+			existing := *current
+			return "", &existing
+		}
+	}
 
 	bindingId := uuid.New().String()
 	binding.BindingId = bindingId
 	c.PcfMbsBindings[bindingId] = binding
 
 	logger.CtxLog.Debugf("Created PCF MBS binding with ID: %s", bindingId)
-	return bindingId
+	return bindingId, nil
 }
 
 func (c *BSFContext) GetPcfMbsBinding(bindingId string) (*PcfMbsBinding, bool) {
@@ -699,7 +708,12 @@ func (c *BSFContext) GetPcfMbsBinding(bindingId string) (*PcfMbsBinding, bool) {
 	defer c.mutex.RUnlock()
 
 	binding, exists := c.PcfMbsBindings[bindingId]
-	return binding, exists
+	if !exists {
+		return nil, false
+	}
+	// PATCH replaces fields on its private copy before publishing it under the lock.
+	snapshot := *binding
+	return &snapshot, true
 }
 
 func (c *BSFContext) UpdatePcfMbsBinding(bindingId string, binding *PcfMbsBinding) bool {
@@ -943,15 +957,8 @@ func snssaiEquals(snssai1, snssai2 *models.Snssai) bool {
 }
 
 func mbsSessionIdEquals(id1, id2 *models.MbsSessionId) bool {
-	if id1 == nil && id2 == nil {
-		return true
-	}
-	if id1 == nil || id2 == nil {
-		return false
-	}
-	// This would need to be implemented based on the actual MbsSessionId structure
-	// For now, assuming it has a string representation
-	return fmt.Sprintf("%v", id1) == fmt.Sprintf("%v", id2)
+	// TMGI and SSM are pointers in the generated model. Compare their values.
+	return reflect.DeepEqual(id1, id2)
 }
 
 // Get BSF NF Profile
