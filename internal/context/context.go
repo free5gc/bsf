@@ -286,21 +286,14 @@ func (c *BSFContext) CreatePcfBinding(binding *PcfBinding) string {
 }
 
 func (c *BSFContext) GetPcfBinding(bindingId string) (*PcfBinding, bool) {
-	c.mutex.RLock()
-
-	// First check in-memory cache
+	c.mutex.Lock()
 	binding, exists := c.PcfBindings[bindingId]
 	if exists {
-		// Update last access time
-		binding.LastAccessTime = time.Now()
-		c.mutex.RUnlock()
-
-		// Update in MongoDB asynchronously
-		go c.updateLastAccessTimeInMongoDB(bindingId, binding.LastAccessTime)
-
+		c.touchPcfBindingLocked(binding)
+		c.mutex.Unlock()
 		return binding, true
 	}
-	c.mutex.RUnlock()
+	c.mutex.Unlock()
 
 	// If not in memory, try MongoDB
 	if c.MongoDatabase != nil {
@@ -311,19 +304,17 @@ func (c *BSFContext) GetPcfBinding(bindingId string) (*PcfBinding, bool) {
 		var dbBinding PcfBinding
 		err := collection.FindOne(ctx, bson.M{"_id": bindingId}).Decode(&dbBinding)
 		if err == nil {
-			// Update last access time
-			dbBinding.LastAccessTime = time.Now()
-
-			// Load into memory cache for future access
 			c.mutex.Lock()
-			c.PcfBindings[bindingId] = &dbBinding
+			binding, exists = c.PcfBindings[bindingId]
+			if !exists {
+				binding = &dbBinding
+				c.PcfBindings[bindingId] = binding
+			}
+			c.touchPcfBindingLocked(binding)
 			c.mutex.Unlock()
 
-			// Update in MongoDB asynchronously
-			go c.updateLastAccessTimeInMongoDB(bindingId, dbBinding.LastAccessTime)
-
 			logger.CtxLog.Debugf("PCF binding loaded from MongoDB: %s", bindingId)
-			return &dbBinding, true
+			return binding, true
 		} else if err != mongo.ErrNoDocuments {
 			logger.CtxLog.Errorf("Failed to query PCF binding from MongoDB: %+v", err)
 		}
@@ -397,6 +388,10 @@ func (c *BSFContext) DeletePcfBinding(bindingId string) bool {
 		return false
 	}
 
+	return c.deletePcfBindingLocked(bindingId)
+}
+
+func (c *BSFContext) deletePcfBindingLocked(bindingId string) bool {
 	// Delete from memory
 	delete(c.PcfBindings, bindingId)
 
@@ -466,23 +461,26 @@ func (c *BSFContext) LoadPcfBindingsFromMongoDB() error {
 	return nil
 }
 
-// updateLastAccessTimeInMongoDB updates the last access time in MongoDB
-func (c *BSFContext) updateLastAccessTimeInMongoDB(bindingId string, lastAccessTime time.Time) {
+// touchPcfBindingLocked updates inactivity bookkeeping without extending the absolute TTL.
+// The caller holds the write lock; the background write uses only detached values.
+func (c *BSFContext) touchPcfBindingLocked(binding *PcfBinding) {
+	now := time.Now()
+	binding.LastAccessTime = now
 	if c.MongoDatabase == nil {
 		return
 	}
-
+	id := binding.BindingId
 	collection := c.MongoDatabase.Collection(PCF_BINDINGS_COLLECTION)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	filter := bson.M{"_id": bindingId}
-	update := bson.M{"$set": bson.M{"last_access_time": lastAccessTime}}
-
-	_, err := collection.UpdateOne(ctx, filter, update)
-	if err != nil {
-		logger.CtxLog.Errorf("Failed to update last access time in MongoDB for binding %s: %+v", bindingId, err)
-	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		// Accesses can be persisted out of order. Never replace a newer timestamp.
+		filter := bson.M{"_id": id}
+		update := bson.M{"$max": bson.M{"last_access_time": now}}
+		if _, err := collection.UpdateOne(ctx, filter, update); err != nil {
+			logger.CtxLog.Errorf("Failed to update last access time in MongoDB for binding %s: %+v", id, err)
+		}
+	}()
 }
 
 // StartCleanupRoutine starts the periodic cleanup of expired and inactive bindings
@@ -550,10 +548,7 @@ func (c *BSFContext) CleanupExpiredBindings() {
 
 	now := time.Now()
 	expiredBindings := []string{}
-	inactiveBindings := []struct {
-		bindingId     string
-		lastAccessAge time.Duration
-	}{}
+	var inactiveBindings []string
 
 	c.mutex.RLock()
 	for bindingId, binding := range c.PcfBindings {
@@ -565,13 +560,7 @@ func (c *BSFContext) CleanupExpiredBindings() {
 
 		// Check last access time for inactive bindings
 		if now.Sub(binding.LastAccessTime) > c.MaxInactiveTime {
-			inactiveBindings = append(inactiveBindings, struct {
-				bindingId     string
-				lastAccessAge time.Duration
-			}{
-				bindingId:     bindingId,
-				lastAccessAge: now.Sub(binding.LastAccessTime),
-			})
+			inactiveBindings = append(inactiveBindings, bindingId)
 		}
 	}
 	c.mutex.RUnlock()
@@ -582,16 +571,22 @@ func (c *BSFContext) CleanupExpiredBindings() {
 		c.DeletePcfBinding(bindingId)
 	}
 
-	// Delete inactive bindings (logging info captured while lock was held)
-	for _, item := range inactiveBindings {
-		logger.CtxLog.Infof("Deleting inactive PCF binding: %s (last access: %v ago)",
-			item.bindingId, item.lastAccessAge)
-		c.DeletePcfBinding(item.bindingId)
+	// A discovery may have refreshed a candidate since the scan.
+	removed := 0
+	for _, id := range inactiveBindings {
+		c.mutex.Lock()
+		if current := c.PcfBindings[id]; current != nil && now.Sub(current.LastAccessTime) > c.MaxInactiveTime {
+			logger.CtxLog.Infof("Deleting inactive PCF binding: %s (last access: %v ago)",
+				id, now.Sub(current.LastAccessTime))
+			c.deletePcfBindingLocked(id)
+			removed++
+		}
+		c.mutex.Unlock()
 	}
 
-	if len(expiredBindings) > 0 || len(inactiveBindings) > 0 {
+	if len(expiredBindings) > 0 || removed > 0 {
 		logger.CtxLog.Infof("Cleanup completed: %d expired, %d inactive bindings removed",
-			len(expiredBindings), len(inactiveBindings))
+			len(expiredBindings), removed)
 	}
 }
 
@@ -777,48 +772,64 @@ func (c *BSFContext) DeleteSubscription(subId string) bool {
 	return false
 }
 
-// Query functions for PCF bindings based on parameters
+// HasPcfBinding checks for duplicate registration without counting it as discovery.
+func (c *BSFContext) HasPcfBinding(request *models.Bsf_Mgmt_PcfBinding) bool {
+	return len(c.queryPcfBindings(request.Supi, request.Gpsi, request.Dnn, request.Ipv4Addr,
+		request.Ipv6Prefix, request.MacAddr48, request.IpDomain, request.Snssai, false)) > 0
+}
+
+// QueryPcfBindings refreshes only the first match, the binding returned by GetPCFBindings.
+// Other candidates were not disclosed to the consumer and must remain eligible for cleanup.
 func (c *BSFContext) QueryPcfBindings(
 	supi, gpsi, dnn, ipv4Addr, ipv6Prefix, macAddr48, ipDomain string,
 	snssai *models.Snssai,
 ) []*PcfBinding {
-	c.mutex.RLock()
-	var result []*PcfBinding
+	return c.queryPcfBindings(supi, gpsi, dnn, ipv4Addr, ipv6Prefix, macAddr48, ipDomain, snssai, true)
+}
 
-	// First search in-memory cache
-	for _, binding := range c.PcfBindings {
-		match := true
-
+func (c *BSFContext) queryPcfBindings(
+	supi, gpsi, dnn, ipv4Addr, ipv6Prefix, macAddr48, ipDomain string,
+	snssai *models.Snssai, touch bool,
+) []*PcfBinding {
+	matches := func(binding *PcfBinding) bool {
 		if supi != "" && (binding.Supi == nil || *binding.Supi != supi) {
-			match = false
+			return false
 		}
 		if gpsi != "" && (binding.Gpsi == nil || *binding.Gpsi != gpsi) {
-			match = false
+			return false
 		}
 		if dnn != "" && binding.Dnn != dnn {
-			match = false
+			return false
 		}
 		if ipv4Addr != "" && (binding.Ipv4Addr == nil || *binding.Ipv4Addr != ipv4Addr) {
-			match = false
+			return false
 		}
 		if ipv6Prefix != "" && (binding.Ipv6Prefix == nil || *binding.Ipv6Prefix != ipv6Prefix) {
-			match = false
+			return false
 		}
 		if macAddr48 != "" && (binding.MacAddr48 == nil || *binding.MacAddr48 != macAddr48) {
-			match = false
+			return false
 		}
 		if ipDomain != "" && (binding.IpDomain == nil || *binding.IpDomain != ipDomain) {
-			match = false
+			return false
 		}
 		if snssai != nil && !snssaiEquals(binding.Snssai, snssai) {
-			match = false
+			return false
 		}
 
-		if match {
+		return true
+	}
+	var result []*PcfBinding
+	c.mutex.Lock()
+	for _, binding := range c.PcfBindings {
+		if matches(binding) {
 			result = append(result, binding)
 		}
 	}
-	c.mutex.RUnlock()
+	if touch && len(result) > 0 {
+		c.touchPcfBindingLocked(result[0])
+	}
+	c.mutex.Unlock()
 
 	// If no results found in memory and MongoDB is available, search MongoDB
 	if len(result) == 0 && c.MongoDatabase != nil {
@@ -876,14 +887,28 @@ func (c *BSFContext) QueryPcfBindings(
 				continue
 			}
 
-			// Load matching bindings into memory cache for future access
-			c.mutex.Lock()
-			c.PcfBindings[dbBinding.BindingId] = &dbBinding
-			c.mutex.Unlock()
-
 			result = append(result, &dbBinding)
-			logger.CtxLog.Infof("Loaded PCF binding from MongoDB into cache: %s", dbBinding.BindingId)
 		}
+
+		// Do not overwrite a binding that entered the cache during the lookup.
+		c.mutex.Lock()
+		loaded := result[:0]
+		for _, binding := range result {
+			if current := c.PcfBindings[binding.BindingId]; current != nil {
+				if !matches(current) {
+					continue
+				}
+				binding = current
+			} else {
+				c.PcfBindings[binding.BindingId] = binding
+			}
+			loaded = append(loaded, binding)
+		}
+		result = loaded
+		if touch && len(result) > 0 {
+			c.touchPcfBindingLocked(result[0])
+		}
+		c.mutex.Unlock()
 
 		if cursorErr := cursor.Err(); cursorErr != nil {
 			logger.CtxLog.Errorf("Cursor error while querying PCF bindings: %+v", cursorErr)

@@ -82,18 +82,7 @@ func CreatePCFBinding(c *gin.Context) {
 	}
 
 	// Check for existing binding based on combination
-	existingBindings := bsfContext.BsfSelf.QueryPcfBindings(
-		request.Supi,
-		request.Gpsi,
-		request.Dnn,
-		request.Ipv4Addr,
-		request.Ipv6Prefix,
-		request.MacAddr48,
-		request.IpDomain,
-		request.Snssai,
-	)
-
-	if len(existingBindings) > 0 {
+	if bsfContext.BsfSelf.HasPcfBinding(&request) {
 		// Return 403 with existing PCF binding info per 3GPP TS 29.521
 		problemDetail := models.ProblemDetails{
 			Status: http.StatusForbidden,
