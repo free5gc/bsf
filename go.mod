@@ -3,8 +3,8 @@ module github.com/free5gc/bsf
 go 1.26.2
 
 require (
-	github.com/free5gc/openapi v1.3.1-0.20261130024651-2520c432d4ed
-	github.com/free5gc/util v1.4.1-0.20261118044530-a14766fe79d2
+	github.com/free5gc/openapi v1.3.1
+	github.com/free5gc/util v1.4.1
 	github.com/gin-contrib/cors v1.6.0
 	github.com/gin-gonic/gin v1.10.0
 	github.com/golang-jwt/jwt/v5 v5.2.2
@@ -31,8 +31,8 @@ require (
 	github.com/cpuguy83/go-md2man/v2 v2.0.7 // indirect
 	github.com/davecgh/go-spew v1.1.1 // indirect
 	github.com/felixge/httpsnoop v1.0.4 // indirect
-	github.com/free5gc/nas v1.2.4-0.20260707083822-348faf940c55 // indirect
-	github.com/free5gc/ngap v1.1.4-0.20260707055048-c26215fe47ef // indirect
+	github.com/free5gc/nas v1.3.2 // indirect
+	github.com/free5gc/ngap v1.2.1 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.3 // indirect
 	github.com/gin-contrib/sse v0.1.0 // indirect
 	github.com/go-logr/logr v1.4.1 // indirect
