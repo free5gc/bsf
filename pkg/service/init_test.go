@@ -97,7 +97,9 @@ func TestAppStartTerminate(t *testing.T) {
 	// Start app in goroutine
 	startDone := make(chan struct{})
 	go func() {
-		app.Start()
+		if startErr := app.Start(); startErr != nil {
+			t.Errorf("Start: %v", startErr)
+		}
 		close(startDone)
 	}()
 

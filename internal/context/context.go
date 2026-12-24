@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -64,6 +65,9 @@ type BSFContext struct {
 	SBIPort      int
 	BindingIPv4  string
 	NrfUri       string
+
+	NrfCertPem string
+	oauthState atomic.Pointer[oauthPolicy]
 
 	// MongoDB
 	MongoDBName   string

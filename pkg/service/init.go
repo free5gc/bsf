@@ -42,8 +42,6 @@ type BsfApp struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
-	// Closed once the startup NRF registration and any heartbeat Start have returned.
-	registerDone chan struct{}
 
 	processor     *processor.Processor
 	consumer      *consumer.Consumer
@@ -87,6 +85,7 @@ func NewApp(ctx context.Context, cfg *factory.Config, tlsKeyLogPath string) (*Bs
 
 	// Set BSF context configuration
 	bsf.bsfCtx.NrfUri = cfg.Configuration.NrfUri
+	bsf.bsfCtx.NrfCertPem = cfg.Configuration.NrfCertPem
 
 	// Initialize metrics if enabled
 	if cfg.AreMetricsEnabled() {
@@ -190,11 +189,20 @@ func (a *BsfApp) SetReportCaller(reportCaller bool) {
 	logger.Log.SetReportCaller(reportCaller)
 }
 
-func (a *BsfApp) Start() {
+func (a *BsfApp) Start() error {
 	logger.MainLog.Infoln("BSF started")
 
 	if err := factory.CheckConfigVersion(); err != nil {
 		logger.MainLog.Warnf("Config version error: %v", err)
+	}
+
+	// Resolve the authorization policy before accepting management requests.
+	if err := a.consumer.RegisterWithNRF(a.ctx); err != nil {
+		if a.ctx.Err() != nil {
+			return nil
+		}
+		a.cancel()
+		return fmt.Errorf("register BSF with NRF: %w", err)
 	}
 
 	// Initialize MongoDB connection
@@ -210,13 +218,6 @@ func (a *BsfApp) Start() {
 	// Start cleanup routine for expired and inactive bindings
 	a.bsfCtx.StartCleanupRoutine()
 
-	// Set before the shutdown listener can read it.
-	a.registerDone = make(chan struct{})
-
-	// Start listening for shutdown events
-	a.wg.Add(1)
-	go a.listenShutdownEvent()
-
 	// Start metrics server if enabled
 	if a.cfg.AreMetricsEnabled() && a.metricsServer != nil {
 		a.metricsServer.Run(&a.wg)
@@ -224,23 +225,17 @@ func (a *BsfApp) Start() {
 			a.cfg.GetMetricsScheme(), a.cfg.GetMetricsBindingAddr())
 	}
 
-	// Register with NRF - moved to consumer
-	go func() {
-		defer close(a.registerDone)
-		if err := a.consumer.RegisterWithNRF(a.ctx); err != nil {
-			logger.MainLog.Errorf("BSF register to NRF Error: %+v", err)
-		} else {
-			logger.MainLog.Infof("BSF successfully registered with NRF")
-			// Only a registered profile has something to keep alive. The shutdown listener still holds a.wg here,
-			// so the heartbeat can join it.
-			a.consumer.StartHeartbeat(a.ctx, &a.wg)
-		}
-	}()
-
+	a.consumer.StartHeartbeat(a.ctx, &a.wg)
 	if err := a.sbiServer.Run(a.ctx, &a.wg); err != nil {
-		logger.MainLog.Fatalf("Run SBI server failed: %+v", err)
+		a.Terminate()
+		a.terminateProcedure()
+		a.WaitRoutineStopped()
+		return fmt.Errorf("start SBI server: %w", err)
 	}
+	a.wg.Add(1)
+	go a.listenShutdownEvent()
 	a.WaitRoutineStopped()
+	return nil
 }
 
 // Used in BSF planned removal procedure
@@ -313,7 +308,6 @@ func (a *BsfApp) terminateProcedure() {
 	if a.consumer != nil {
 		// No registration PUT or heartbeat PATCH may land after the deregistration. Both honor a.ctx, which is
 		// already canceled here.
-		<-a.registerDone
 		a.consumer.WaitHeartbeatStopped()
 
 		if err := a.consumer.DeregisterWithNRF(); err != nil {

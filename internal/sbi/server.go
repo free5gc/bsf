@@ -65,9 +65,9 @@ func newRouter() *gin.Engine {
 		AllowMethods: []string{"GET", "POST", "OPTIONS", "PUT", "PATCH", "DELETE"},
 		AllowHeaders: []string{
 			"Origin", "Content-Length", "Content-Type", "User-Agent",
-			"Referrer", "Host", "Token", "X-Requested-With",
+			"Authorization", "Referrer", "Host", "Token", "X-Requested-With",
 		},
-		ExposeHeaders:    []string{"Content-Length"},
+		ExposeHeaders:    []string{"Content-Length", "WWW-Authenticate"},
 		AllowCredentials: true,
 		AllowAllOrigins:  false,
 		AllowOriginFunc:  func(origin string) bool { return true },

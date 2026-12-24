@@ -49,6 +49,7 @@ type Configuration struct {
 	BsfName         string         `yaml:"bsfName,omitempty"`
 	Sbi             *Sbi           `yaml:"sbi,omitempty"`
 	NrfUri          string         `yaml:"nrfUri,omitempty"`
+	NrfCertPem      string         `yaml:"nrfCertPem,omitempty"`
 	MongoDB         *MongoDB       `yaml:"mongodb,omitempty"`
 	Metrics         *Metrics       `yaml:"metrics,omitempty"`
 	// NfHeartBeatTimer is the fallback heartbeat interval in seconds, from 1 to
