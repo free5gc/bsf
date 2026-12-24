@@ -105,7 +105,20 @@ func CreatePCFBinding(c *gin.Context) {
 	}
 
 	// Create new binding
-	bindingId := bsfContext.BsfSelf.CreatePcfBinding(binding)
+	bindingId, err := bsfContext.BsfSelf.CreatePcfBinding(binding)
+	if err != nil {
+		logger.ProcLog.Errorf("Failed to create PCF binding: %v", err)
+		business.IncrPCFBindingEventCounter(
+			business.PCF_BINDING_TYPE_VALUE,
+			business.BINDING_EVENT_CREATE_VALUE,
+			business.RESULT_FAILURE_VALUE,
+		)
+		c.JSON(http.StatusInternalServerError, models.ProblemDetails{
+			Status: http.StatusInternalServerError,
+			Cause:  "SYSTEM_FAILURE",
+		})
+		return
+	}
 
 	// Update metrics
 	business.IncrPCFBindingGauge(business.PCF_BINDING_TYPE_VALUE)
