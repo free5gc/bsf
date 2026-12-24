@@ -685,38 +685,25 @@ func (c *BSFContext) DeletePcfForUeBinding(bindingId string) bool {
 	return false
 }
 
-// PCF MBS Binding Management
-func (c *BSFContext) CreatePcfMbsBinding(binding *PcfMbsBinding) string {
+// CreatePcfMbsBinding returns the existing PCF on conflict. A registration
+// and its uniqueness check must be atomic with respect to other registrations.
+func (c *BSFContext) CreatePcfMbsBinding(binding *PcfMbsBinding) (string, *PcfMbsBinding) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
+
+	for _, current := range c.PcfMbsBindings {
+		if mbsSessionIdEquals(current.MbsSessionId, binding.MbsSessionId) {
+			existing := *current
+			return "", &existing
+		}
+	}
 
 	bindingId := uuid.New().String()
 	binding.BindingId = bindingId
 	c.PcfMbsBindings[bindingId] = binding
 
 	logger.CtxLog.Debugf("Created PCF MBS binding with ID: %s", bindingId)
-	return bindingId
-}
-
-func (c *BSFContext) GetPcfMbsBinding(bindingId string) (*PcfMbsBinding, bool) {
-	c.mutex.RLock()
-	defer c.mutex.RUnlock()
-
-	binding, exists := c.PcfMbsBindings[bindingId]
-	return binding, exists
-}
-
-func (c *BSFContext) UpdatePcfMbsBinding(bindingId string, binding *PcfMbsBinding) bool {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
-	if _, exists := c.PcfMbsBindings[bindingId]; exists {
-		binding.BindingId = bindingId
-		c.PcfMbsBindings[bindingId] = binding
-		logger.CtxLog.Debugf("Updated PCF MBS binding with ID: %s", bindingId)
-		return true
-	}
-	return false
+	return bindingId, nil
 }
 
 func (c *BSFContext) DeletePcfMbsBinding(bindingId string) bool {
@@ -953,9 +940,15 @@ func mbsSessionIdEquals(id1, id2 *models.MbsSessionId) bool {
 	if id1 == nil || id2 == nil {
 		return false
 	}
-	// This would need to be implemented based on the actual MbsSessionId structure
-	// For now, assuming it has a string representation
-	return fmt.Sprintf("%v", id1) == fmt.Sprintf("%v", id2)
+	if id1.Nid != id2.Nid || (id1.Tmgi == nil) != (id2.Tmgi == nil) || (id1.Ssm == nil) != (id2.Ssm == nil) {
+		return false
+	}
+	if a, b := id1.Tmgi, id2.Tmgi; a != nil &&
+		(a.MbsServiceId != b.MbsServiceId || !equalOptional(a.PlmnId, b.PlmnId)) {
+		return false
+	}
+	a, b := id1.Ssm, id2.Ssm
+	return a == nil || (equalOptional(a.SourceIpAddr, b.SourceIpAddr) && equalOptional(a.DestIpAddr, b.DestIpAddr))
 }
 
 // Get BSF NF Profile

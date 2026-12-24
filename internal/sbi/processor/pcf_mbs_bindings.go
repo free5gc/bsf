@@ -31,15 +31,12 @@ func CreatePCFMbsBinding(c *gin.Context) {
 		return
 	}
 
-	// Check for existing binding
-	existingBindings := bsfContext.BsfSelf.QueryPcfMbsBindings(request.MbsSessionId)
-	if len(existingBindings) > 0 {
-		// Return existing binding information
-		problemDetail := models.ProblemDetails{
-			Status: http.StatusForbidden,
-			Cause:  "BINDING_ALREADY_EXISTS",
-		}
-		c.JSON(http.StatusForbidden, problemDetail)
+	if request.MbsSessionId == nil {
+		c.Header("Content-Type", "application/problem+json")
+		c.JSON(http.StatusBadRequest, models.ProblemDetails{
+			Status: http.StatusBadRequest,
+			Cause:  "MANDATORY_IE_MISSING",
+		})
 		return
 	}
 
@@ -58,8 +55,18 @@ func CreatePCFMbsBinding(c *gin.Context) {
 		binding.RecoveryTime = request.RecoveryTime
 	}
 
-	// Create new binding
-	bindingId := bsfContext.BsfSelf.CreatePcfMbsBinding(binding)
+	// TS 29.521 section 4.2.2.4 requires the registered PCF's contact details on conflict.
+	bindingId, existing := bsfContext.BsfSelf.CreatePcfMbsBinding(binding)
+	if existing != nil {
+		c.Header("Content-Type", "application/problem+json")
+		c.JSON(http.StatusForbidden, models.Bsf_Mgmt_MbsExtProblemDetails{
+			Status:         http.StatusForbidden,
+			Cause:          "EXISTING_BINDING_INFO_FOUND",
+			PcfFqdn:        util.PtrToString(existing.PcfFqdn),
+			PcfIpEndPoints: existing.PcfIpEndPoints,
+		})
+		return
+	}
 
 	// Update metrics
 	business.IncrPCFBindingGauge(business.PCF_MBS_BINDING_TYPE_VALUE)
@@ -176,7 +183,7 @@ func ModifyIndPCFMbsBinding(c *gin.Context) {
 		return
 	}
 
-	binding, exists := bsfContext.BsfSelf.GetPcfMbsBinding(bindingId)
+	binding, exists := bsfContext.BsfSelf.PatchPcfMbsBinding(bindingId, &patchRequest)
 	if !exists {
 		business.IncrPCFBindingEventCounter(
 			business.PCF_MBS_BINDING_TYPE_VALUE,
@@ -190,20 +197,6 @@ func ModifyIndPCFMbsBinding(c *gin.Context) {
 		c.JSON(http.StatusNotFound, problemDetail)
 		return
 	}
-
-	// Apply patch
-	if patchRequest.PcfFqdn != "" {
-		binding.PcfFqdn = util.StringToPtr(patchRequest.PcfFqdn)
-	}
-	if patchRequest.PcfIpEndPoints != nil {
-		binding.PcfIpEndPoints = patchRequest.PcfIpEndPoints
-	}
-	if patchRequest.PcfId != "" {
-		binding.PcfId = util.StringToPtr(patchRequest.PcfId)
-	}
-
-	// Update binding
-	bsfContext.BsfSelf.UpdatePcfMbsBinding(bindingId, binding)
 
 	// Update metrics
 	business.IncrPCFBindingEventCounter(
