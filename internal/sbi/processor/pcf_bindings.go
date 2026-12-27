@@ -5,6 +5,7 @@
 package processor
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 
@@ -364,8 +365,18 @@ func UpdateIndPCFBinding(c *gin.Context) {
 
 	bindingId := c.Param("bindingId")
 
+	// The patch is a JSON merge patch (TS 29.521 clause 5.2.2.2, IETF RFC 7396): its members tell
+	// an attribute left out, which is not changed, from one set to null, which is removed.
 	var patchRequest models.Bsf_Mgmt_PcfBindingPatch
-	if err := c.ShouldBindJSON(&patchRequest); err != nil {
+	var patchMembers map[string]json.RawMessage
+	body, err := c.GetRawData()
+	if err == nil {
+		err = json.Unmarshal(body, &patchRequest)
+	}
+	if err == nil {
+		err = json.Unmarshal(body, &patchMembers)
+	}
+	if err != nil {
 		problemDetail := models.ProblemDetails{
 			Status: http.StatusBadRequest,
 			Cause:  "MALFORMED_REQUEST",
@@ -389,23 +400,23 @@ func UpdateIndPCFBinding(c *gin.Context) {
 		return
 	}
 
-	// Apply patch
-	if patchRequest.Ipv4Addr != "" {
-		binding.Ipv4Addr = util.StringToPtr(patchRequest.Ipv4Addr)
+	// Apply patch. The UE address information set to null is removed (TS 29.521 clause 4.2.5.2).
+	patchAddress(patchMembers, "ipv4Addr", patchRequest.Ipv4Addr, &binding.Ipv4Addr)
+	patchAddress(patchMembers, "ipDomain", patchRequest.IpDomain, &binding.IpDomain)
+	patchAddress(patchMembers, "ipv6Prefix", patchRequest.Ipv6Prefix, &binding.Ipv6Prefix)
+	patchAddress(patchMembers, "macAddr48", patchRequest.MacAddr48, &binding.MacAddr48)
+	if binding.Ipv4Addr == nil {
+		// The IPv4 address domain goes with the IPv4 address (TS 29.521 table 5.6.2.2-1 NOTE 1)
+		binding.IpDomain = nil
 	}
-	if patchRequest.IpDomain != "" {
-		binding.IpDomain = util.StringToPtr(patchRequest.IpDomain)
-	}
-	if patchRequest.Ipv6Prefix != "" {
-		binding.Ipv6Prefix = util.StringToPtr(patchRequest.Ipv6Prefix)
-	}
-	if patchRequest.AddIpv6Prefixes != nil {
+	if isNullMember(patchMembers, "addIpv6Prefixes") {
+		binding.AddIpv6Prefixes = nil
+	} else if patchRequest.AddIpv6Prefixes != nil {
 		binding.AddIpv6Prefixes = patchRequest.AddIpv6Prefixes
 	}
-	if patchRequest.MacAddr48 != "" {
-		binding.MacAddr48 = util.StringToPtr(patchRequest.MacAddr48)
-	}
-	if patchRequest.AddMacAddrs != nil {
+	if isNullMember(patchMembers, "addMacAddrs") {
+		binding.AddMacAddrs = nil
+	} else if patchRequest.AddMacAddrs != nil {
 		binding.AddMacAddrs = patchRequest.AddMacAddrs
 	}
 	if patchRequest.PcfId != "" {
@@ -466,4 +477,20 @@ func UpdateIndPCFBinding(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, response)
+}
+
+// patchAddress applies the member name of a PCF binding patch to the UE address information
+// attribute: removed if the member is null, replaced if it has a value, unchanged otherwise.
+func patchAddress(patchMembers map[string]json.RawMessage, name, value string, attribute **string) {
+	if isNullMember(patchMembers, name) {
+		*attribute = nil
+	} else if value != "" {
+		*attribute = util.StringToPtr(value)
+	}
+}
+
+// isNullMember tells whether the member name of a JSON merge patch is set to null.
+func isNullMember(patchMembers map[string]json.RawMessage, name string) bool {
+	value, present := patchMembers[name]
+	return present && string(bytes.TrimSpace(value)) == "null"
 }
