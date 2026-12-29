@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -69,6 +70,10 @@ func TestCreatePCFBinding(t *testing.T) {
 	// Check Location header contains binding ID
 	location := rr.Header().Get("Location")
 	assert.Contains(t, location, "/nbsf-management/v1/pcfBindings/")
+	t.Cleanup(func() {
+		id := strings.TrimPrefix(location, "/nbsf-management/v1/pcfBindings/")
+		assert.NoError(t, bsfContext.BsfSelf.DeletePcfBinding(id))
+	})
 }
 
 func TestGetPCFBindings(t *testing.T) {
@@ -82,7 +87,8 @@ func TestGetPCFBindings(t *testing.T) {
 		Supi:    stringPtr("imsi-208930000000001"),
 		PcfFqdn: stringPtr("pcf.free5gc.org"),
 	}
-	bindingId := bsfContext.BsfSelf.CreatePcfBinding(binding)
+	bindingId, createErr := bsfContext.BsfSelf.CreatePcfBinding(binding)
+	assert.NoError(t, createErr)
 
 	// Set up Gin router
 	gin.SetMode(gin.TestMode)
@@ -114,7 +120,7 @@ func TestGetPCFBindings(t *testing.T) {
 	assert.Equal(t, "imsi-208930000000001", response.Supi)
 
 	// Clean up
-	bsfContext.BsfSelf.DeletePcfBinding(bindingId)
+	assert.NoError(t, bsfContext.BsfSelf.DeletePcfBinding(bindingId))
 }
 
 func TestDeleteIndPCFBinding(t *testing.T) {
@@ -128,7 +134,8 @@ func TestDeleteIndPCFBinding(t *testing.T) {
 		Supi:    stringPtr("imsi-208930000000001"),
 		PcfFqdn: stringPtr("pcf.free5gc.org"),
 	}
-	bindingId := bsfContext.BsfSelf.CreatePcfBinding(binding)
+	bindingId, createErr := bsfContext.BsfSelf.CreatePcfBinding(binding)
+	assert.NoError(t, createErr)
 
 	// Set up Gin router
 	gin.SetMode(gin.TestMode)
