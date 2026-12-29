@@ -131,7 +131,7 @@ test_bsf_health() {
     
     # Test BSF API endpoint
     response=$(curl -s -w "%{http_code}" -o /tmp/bsf_health.json \
-        "$BSF_URL/nbsf-management/v1/pcfBindings?supi=test")
+        "$BSF_URL/nbsf-management/v1/pcfBindings?supi=test&dnn=internet")
     
     if [[ "$response" == "200" ]] || [[ "$response" == "404" ]] || [[ "$response" == "204" ]]; then
         test_success "BSF API is responding correctly (HTTP $response)"

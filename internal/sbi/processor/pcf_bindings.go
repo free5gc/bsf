@@ -175,47 +175,70 @@ func GetPCFBindings(c *gin.Context) {
 	}
 
 	if nonEmptyParams > 1 {
-		problemDetail := models.ProblemDetails{
-			Status: http.StatusBadRequest,
-			Cause:  "MALFORMED_REQUEST",
-			Detail: "Only one of ipv4Addr, ipv6Prefix, or macAddr48 parameters shall be present (3GPP TS 29.521 NOTE 1)",
+		// A second UE address makes the conditional UE address parameter semantically
+		// incorrect: MANDATORY_QUERY_PARAM_INCORRECT (3GPP TS 29.500 table 5.2.7.2-1).
+		var invalidParams []models.InvalidParam
+		for i, name := range []string{"ipv4Addr", "ipv6Prefix", "macAddr48"} {
+			if ueAddressParams[i] != "" {
+				invalidParams = append(invalidParams, models.InvalidParam{
+					Param:  "query: " + name,
+					Reason: "only one UE address shall be present",
+				})
+			}
 		}
-		c.JSON(http.StatusBadRequest, problemDetail)
+		respondProblemDetails(c, models.ProblemDetails{
+			Status: http.StatusBadRequest,
+			Cause:  "MANDATORY_QUERY_PARAM_INCORRECT",
+			Detail: "Only one of ipv4Addr, ipv6Prefix or macAddr48 shall be present " +
+				"(3GPP TS 29.521 table 5.3.2.3.2-1 NOTE 1)",
+			InvalidParams: invalidParams,
+		})
 		return
 	}
 
-	// Without a UE address, the query is only valid as a same-PCF-selection query
-	// (SamePcf feature, 3GPP TS 29.521 clause 5.8): SUPI or GPSI, and DNN, shall be present.
+	// 3GPP TS 29.521 clause 4.2.4.2 requires a UE address and answers 400 MANDATORY_QUERY_PARAM_MISSING
+	// without one. As a free5GC extension, SUPI or GPSI with DNN is accepted too: the SMF uses it to find
+	// the PCF of the UE's other PDU sessions (compare 3GPP TS 23.503 clause 6.1.1.2.2).
 	if nonEmptyParams == 0 && ((supi == "" && gpsi == "") || dnn == "") {
-		problemDetail := models.ProblemDetails{
+		respondProblemDetails(c, models.ProblemDetails{
 			Status: http.StatusBadRequest,
 			Cause:  "MANDATORY_QUERY_PARAM_MISSING",
-			Detail: "One of ipv4Addr, ipv6Prefix or macAddr48 shall be present, " +
-				"or SUPI/GPSI and DNN for same PCF selection (3GPP TS 29.521)",
-		}
-		c.JSON(http.StatusBadRequest, problemDetail)
+			Detail: "One of ipv4Addr, ipv6Prefix or macAddr48 shall be present (3GPP TS 29.521 clause 4.2.4.2), " +
+				"or supi/gpsi and dnn (free5GC extension)",
+			InvalidParams: []models.InvalidParam{
+				{Param: "query: ipv4Addr", Reason: "no UE address in the query"},
+				{Param: "query: ipv6Prefix", Reason: "no UE address in the query"},
+				{Param: "query: macAddr48", Reason: "no UE address in the query"},
+			},
+		})
 		return
 	}
 
 	// NOTE 2: The query parameter ipDomain, if applicable, shall be present with query parameter ipv4Addr
 	if ipDomain != "" && ipv4Addr == "" {
-		problemDetail := models.ProblemDetails{
+		respondProblemDetails(c, models.ProblemDetails{
 			Status: http.StatusBadRequest,
-			Cause:  "MALFORMED_REQUEST",
-			Detail: "ipDomain parameter shall be present only with ipv4Addr parameter (3GPP TS 29.521 NOTE 2)",
-		}
-		c.JSON(http.StatusBadRequest, problemDetail)
+			Cause:  "OPTIONAL_QUERY_PARAM_INCORRECT",
+			Detail: "ipDomain shall be present only together with ipv4Addr " +
+				"(3GPP TS 29.521 table 5.3.2.3.2-1 NOTE 2)",
+			InvalidParams: []models.InvalidParam{
+				{Param: "query: ipDomain", Reason: "ipDomain without ipv4Addr"},
+			},
+		})
 		return
 	}
 
 	var snssai *models.Snssai
 	if snssaiParam := c.Query("snssai"); snssaiParam != "" {
 		if err := json.Unmarshal([]byte(snssaiParam), &snssai); err != nil {
-			problemDetail := models.ProblemDetails{
+			respondProblemDetails(c, models.ProblemDetails{
 				Status: http.StatusBadRequest,
-				Cause:  "MALFORMED_REQUEST",
-			}
-			c.JSON(http.StatusBadRequest, problemDetail)
+				Cause:  "OPTIONAL_QUERY_PARAM_INCORRECT",
+				Detail: "snssai is not a valid Snssai JSON object (3GPP TS 29.571)",
+				InvalidParams: []models.InvalidParam{
+					{Param: "query: snssai", Reason: "not a valid Snssai JSON object"},
+				},
+			})
 			return
 		}
 	}
