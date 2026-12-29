@@ -78,6 +78,20 @@ func GetPCFForUeBindings(c *gin.Context) {
 	supi := c.Query("supi")
 	gpsi := c.Query("gpsi")
 
+	// 3GPP TS 29.521 table 5.3.7.3.2-1 NOTE 1: at least one of supi or gpsi shall be present.
+	if supi == "" && gpsi == "" {
+		respondProblemDetails(c, models.ProblemDetails{
+			Status: http.StatusBadRequest,
+			Cause:  "MANDATORY_QUERY_PARAM_MISSING",
+			Detail: "At least one of supi or gpsi shall be present (3GPP TS 29.521 table 5.3.7.3.2-1)",
+			InvalidParams: []models.InvalidParam{
+				{Param: "query: supi", Reason: "supi or gpsi is required"},
+				{Param: "query: gpsi", Reason: "supi or gpsi is required"},
+			},
+		})
+		return
+	}
+
 	// Query bindings
 	bindings := bsfContext.BsfSelf.QueryPcfForUeBindings(supi, gpsi)
 
