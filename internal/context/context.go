@@ -7,12 +7,15 @@ package context
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 
@@ -851,12 +854,7 @@ func (c *BSFContext) QueryPcfBindings(
 		if ipDomain != "" {
 			filter["ip_domain"] = ipDomain
 		}
-		if snssai != nil {
-			filter["snssai.sst"] = snssai.Sst
-			if snssai.Sd != "" {
-				filter["snssai.sd"] = snssai.Sd
-			}
-		}
+		addSnssaiFilter(filter, snssai)
 
 		cursor, err := collection.Find(ctx, filter)
 		if err != nil {
@@ -935,15 +933,31 @@ func (c *BSFContext) QueryPcfMbsBindings(mbsSessionId *models.MbsSessionId) []*P
 	return result
 }
 
-// Helper functions
-func snssaiEquals(snssai1, snssai2 *models.Snssai) bool {
-	if snssai1 == nil && snssai2 == nil {
-		return true
+// Only six hexadecimal digits represent an SD. Keep other inputs literal.
+var hexSD = regexp.MustCompile(`^[0-9a-fA-F]{6}$`)
+
+func addSnssaiFilter(filter bson.M, snssai *models.Snssai) {
+	if snssai == nil {
+		return
 	}
+	filter["snssai.sst"] = snssai.Sst
+	if sd := snssai.Sd; hexSD.MatchString(sd) {
+		// Match existing records in any casing, including mixed case.
+		filter["snssai.sd"] = primitive.Regex{Pattern: `\A` + sd + `\z`, Options: "i"}
+	} else if sd != "" {
+		filter["snssai.sd"] = sd
+	}
+}
+
+func snssaiEquals(snssai1, snssai2 *models.Snssai) bool {
 	if snssai1 == nil || snssai2 == nil {
+		return snssai1 == snssai2
+	}
+	if snssai1.Sst != snssai2.Sst {
 		return false
 	}
-	return snssai1.Sst == snssai2.Sst && snssai1.Sd == snssai2.Sd
+	a, b := snssai1.Sd, snssai2.Sd
+	return a == b || (hexSD.MatchString(b) && strings.EqualFold(a, b))
 }
 
 func mbsSessionIdEquals(id1, id2 *models.MbsSessionId) bool {
