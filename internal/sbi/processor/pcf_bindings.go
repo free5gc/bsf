@@ -208,7 +208,12 @@ func GetPCFBindings(c *gin.Context) {
 	}
 
 	// Query bindings
-	bindings := bsfContext.BsfSelf.QueryPcfBindings(supi, gpsi, dnn, ipv4Addr, ipv6Prefix, macAddr48, ipDomain, snssai)
+	var bindings []*bsfContext.PcfBinding
+	if ipv6Prefix != "" {
+		bindings = bsfContext.BsfSelf.DiscoverIPv6Binding(c.Request.Context(), supi, gpsi, dnn, ipv6Prefix, snssai)
+	} else {
+		bindings = bsfContext.BsfSelf.QueryPcfBindings(supi, gpsi, dnn, ipv4Addr, "", macAddr48, ipDomain, snssai)
+	}
 
 	// Update metrics
 	if len(bindings) > 0 {
@@ -390,39 +395,41 @@ func UpdateIndPCFBinding(c *gin.Context) {
 	}
 
 	// Apply patch
-	if patchRequest.Ipv4Addr != "" {
-		binding.Ipv4Addr = util.StringToPtr(patchRequest.Ipv4Addr)
-	}
-	if patchRequest.IpDomain != "" {
-		binding.IpDomain = util.StringToPtr(patchRequest.IpDomain)
-	}
-	if patchRequest.Ipv6Prefix != "" {
-		binding.Ipv6Prefix = util.StringToPtr(patchRequest.Ipv6Prefix)
-	}
-	if patchRequest.AddIpv6Prefixes != nil {
-		binding.AddIpv6Prefixes = patchRequest.AddIpv6Prefixes
-	}
-	if patchRequest.MacAddr48 != "" {
-		binding.MacAddr48 = util.StringToPtr(patchRequest.MacAddr48)
-	}
-	if patchRequest.AddMacAddrs != nil {
-		binding.AddMacAddrs = patchRequest.AddMacAddrs
-	}
-	if patchRequest.PcfId != "" {
-		binding.PcfId = util.StringToPtr(patchRequest.PcfId)
-	}
-	if patchRequest.PcfFqdn != "" {
-		binding.PcfFqdn = util.StringToPtr(patchRequest.PcfFqdn)
-	}
-	if patchRequest.PcfIpEndPoints != nil {
-		binding.PcfIpEndPoints = patchRequest.PcfIpEndPoints
-	}
-	if patchRequest.PcfDiamHost != "" {
-		binding.PcfDiamHost = util.StringToPtr(patchRequest.PcfDiamHost)
-	}
-	if patchRequest.PcfDiamRealm != "" {
-		binding.PcfDiamRealm = util.StringToPtr(patchRequest.PcfDiamRealm)
-	}
+	bsfContext.BsfSelf.WithBindingPatch(func() {
+		if patchRequest.Ipv4Addr != "" {
+			binding.Ipv4Addr = util.StringToPtr(patchRequest.Ipv4Addr)
+		}
+		if patchRequest.IpDomain != "" {
+			binding.IpDomain = util.StringToPtr(patchRequest.IpDomain)
+		}
+		if patchRequest.Ipv6Prefix != "" {
+			binding.Ipv6Prefix = util.StringToPtr(patchRequest.Ipv6Prefix)
+		}
+		if patchRequest.AddIpv6Prefixes != nil {
+			binding.AddIpv6Prefixes = patchRequest.AddIpv6Prefixes
+		}
+		if patchRequest.MacAddr48 != "" {
+			binding.MacAddr48 = util.StringToPtr(patchRequest.MacAddr48)
+		}
+		if patchRequest.AddMacAddrs != nil {
+			binding.AddMacAddrs = patchRequest.AddMacAddrs
+		}
+		if patchRequest.PcfId != "" {
+			binding.PcfId = util.StringToPtr(patchRequest.PcfId)
+		}
+		if patchRequest.PcfFqdn != "" {
+			binding.PcfFqdn = util.StringToPtr(patchRequest.PcfFqdn)
+		}
+		if patchRequest.PcfIpEndPoints != nil {
+			binding.PcfIpEndPoints = patchRequest.PcfIpEndPoints
+		}
+		if patchRequest.PcfDiamHost != "" {
+			binding.PcfDiamHost = util.StringToPtr(patchRequest.PcfDiamHost)
+		}
+		if patchRequest.PcfDiamRealm != "" {
+			binding.PcfDiamRealm = util.StringToPtr(patchRequest.PcfDiamRealm)
+		}
+	})
 
 	// Update binding
 	bsfContext.BsfSelf.UpdatePcfBinding(bindingId, binding)
