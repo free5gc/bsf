@@ -7,6 +7,7 @@ package context
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -775,6 +776,249 @@ func (c *BSFContext) DeleteSubscription(subId string) bool {
 		return true
 	}
 	return false
+}
+
+// WithBindingPatch keeps in-place field changes together while discovery reads the binding.
+func (c *BSFContext) WithBindingPatch(apply func()) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	apply()
+}
+
+func parseIPv6Prefix(value string) netip.Prefix {
+	if addr, err := netip.ParseAddr(value); err == nil && addr.Is6() && addr.Zone() == "" {
+		return netip.PrefixFrom(addr, 128)
+	}
+	if prefix, err := netip.ParsePrefix(value); err == nil && prefix.Addr().Is6() {
+		return prefix
+	}
+	return netip.Prefix{}
+}
+
+// DiscoverIPv6Binding keeps the exact lookup and its cache behavior. Only GET
+// needs longest-prefix discovery (TS 29.521 clause 4.2.4.2).
+func (c *BSFContext) DiscoverIPv6Binding(
+	parent context.Context, supi, gpsi, dnn, value string, snssai *models.Snssai,
+) []*PcfBinding {
+	// Include the legacy lookup in the 10s SBI write budget and leave time to send the response.
+	budget, stop := context.WithTimeout(parent, 9750*time.Millisecond)
+	defer stop()
+	exact := c.QueryPcfBindings(supi, gpsi, dnn, "", value, "", "", snssai)
+	query := parseIPv6Prefix(value)
+	if len(exact) != 0 || !query.IsValid() {
+		return exact
+	}
+	contains := func(p netip.Prefix) bool {
+		return p.Bits() <= query.Bits() && p.Contains(query.Addr())
+	}
+	eligible := func(b *PcfBinding) bool {
+		return (dnn == "" || b.Dnn == dnn) &&
+			(supi == "" || (b.Supi != nil && *b.Supi == supi)) &&
+			(gpsi == "" || (b.Gpsi != nil && *b.Gpsi == gpsi)) &&
+			(snssai == nil || snssaiEquals(b.Snssai, snssai))
+	}
+
+	cacheLength := func(b *PcfBinding) (int, *string) {
+		if stored := b.Ipv6Prefix; stored != nil && eligible(b) {
+			if p := parseIPv6Prefix(*stored); contains(p) {
+				return p.Bits(), stored
+			}
+		}
+		return -1, nil
+	}
+	lockCache := func() bool {
+		if c.mutex.TryRLock() {
+			return true
+		}
+		deadline, _ := budget.Deadline()
+		wait, cancel := context.WithTimeout(budget, time.Until(deadline)*9/10)
+		defer cancel()
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-wait.Done():
+				return false
+			case <-tick.C:
+				if c.mutex.TryRLock() {
+					return true
+				}
+			}
+		}
+	}
+
+	// Keep only eligible observations. A later cache fill can mask any ID,
+	// so retaining just the longest database row would lose the runner-up.
+	type candidate struct {
+		bits    int
+		binding *PcfBinding
+	}
+	// Distinct BSON keys can decode to the same binding ID (ObjectID and its hex string).
+	type rowKey struct {
+		id   string
+		kind byte
+	}
+	rows := make(map[rowKey]candidate)
+	complete := true
+	minimum := 0
+	cached := make(map[string]int)
+	if c.MongoDatabase != nil {
+		// After both literal misses, record only lengths to identify conflicting database copies.
+		if !lockCache() {
+			return nil
+		}
+		for id, b := range c.PcfBindings {
+			cached[id], _ = cacheLength(b)
+		}
+		c.mutex.RUnlock()
+
+		const prefixField = "ipv6_prefix"
+		// Check requested fields independently before decoding the response payload.
+		matches := func(raw bson.Raw, key, want string) bool {
+			if want == "" {
+				return true
+			}
+			got, ok := raw.Lookup(key).StringValueOK()
+			return ok && got == want
+		}
+		rawLength := func(raw bson.Raw) int {
+			rawPrefix, ok := raw.Lookup(prefixField).StringValueOK()
+			p := parseIPv6Prefix(rawPrefix)
+			if !ok || !contains(p) {
+				return -1
+			}
+			if !matches(raw, "supi", supi) || !matches(raw, "gpsi", gpsi) || !matches(raw, "dnn", dnn) {
+				return -1
+			}
+			if snssai != nil {
+				var slice models.Snssai
+				if raw.Lookup("snssai").Unmarshal(&slice) != nil || !snssaiEquals(&slice, snssai) {
+					return -1
+				}
+			}
+			return p.Bits()
+		}
+		filter := bson.M{prefixField: bson.M{"$exists": true}}
+		for key, v := range map[string]string{"supi": supi, "gpsi": gpsi, "dnn": dnn} {
+			if v != "" {
+				filter[key] = v
+			}
+		}
+		if snssai != nil {
+			filter["snssai.sst"] = snssai.Sst
+			if snssai.Sd != "" {
+				filter["snssai.sd"] = snssai.Sd
+			}
+		}
+		// Leave part of a short caller budget for closing an open cursor.
+		deadline, _ := budget.Deadline()
+		scanTime := min(5*time.Second, time.Until(deadline)*4/5)
+		ctx, cancel := context.WithTimeout(budget, scanTime)
+		defer cancel()
+		cursor, err := c.MongoDatabase.Collection(PCF_BINDINGS_COLLECTION).Find(ctx, filter)
+		if err != nil {
+			logger.CtxLog.Errorf("IPv6 discovery failed: %v", err)
+			complete = false
+		} else {
+			for ctx.Err() == nil && cursor.Next(ctx) {
+				raw := cursor.Current
+				bits := rawLength(raw)
+				rawID := raw.Lookup("_id")
+				var id string
+				if rawID.Unmarshal(&id) != nil || id == "" {
+					minimum = max(minimum, bits)
+					continue
+				}
+				key := rowKey{id, byte(rawID.Type)}
+				delete(rows, key)
+				if bits < 0 {
+					continue
+				}
+				// Keep an agreeing row in case the cache evicts it before ranking.
+				// A conflicting row needs an observed eviction to lift the cache mask.
+				if length, seen := cached[id]; seen && length != bits {
+					if !c.mutex.TryRLock() {
+						continue
+					}
+					_, present := c.PcfBindings[id]
+					c.mutex.RUnlock()
+					if present {
+						continue
+					}
+				}
+				var row PcfBinding
+				if cursor.Decode(&row) != nil {
+					rows[key] = candidate{bits: bits}
+					continue
+				}
+				rows[key] = candidate{bits: bits, binding: &row}
+			}
+			complete = cursor.Err() == nil && ctx.Err() == nil
+			// Cancellation stops the scan but must still allow bounded cursor cleanup.
+			if limit := time.Now().Add(time.Second); limit.Before(deadline) {
+				deadline = limit
+			}
+			cleanup, finish := context.WithDeadline(context.WithoutCancel(budget), deadline)
+			if closeErr := cursor.Close(cleanup); closeErr != nil {
+				logger.CtxLog.Errorf("Failed to close IPv6 cursor: %v", closeErr)
+			}
+			finish()
+		}
+	}
+
+	// Rank the cache once, after all database I/O. A contended cache or
+	// interrupted cursor permits only a conclusive full-length match.
+	locked := lockCache()
+	var (
+		winner *PcfBinding
+		prefix *string
+	)
+	best := -1
+	if !complete || !locked {
+		minimum = query.Bits()
+	}
+	if locked {
+		defer c.mutex.RUnlock()
+		for _, b := range c.PcfBindings {
+			if bits, stored := cacheLength(b); bits > best {
+				best, winner, prefix = bits, b, stored
+			}
+		}
+	}
+	for key, row := range rows {
+		_, masked := cached[key.id]
+		if locked {
+			_, masked = c.PcfBindings[key.id]
+		}
+		if masked {
+			continue
+		}
+		if row.binding == nil {
+			minimum = max(minimum, row.bits)
+		} else if row.bits > best {
+			best, winner, prefix = row.bits, row.binding, row.binding.Ipv6Prefix
+		}
+	}
+	if best < minimum {
+		return nil
+	}
+	return ipv6DiscoveryResult(winner, prefix)
+}
+
+// Copy only the selected response fields. A by-ID read can change LastAccessTime
+// under a shared lock, and the response must keep the prefix used for ranking.
+func ipv6DiscoveryResult(b *PcfBinding, prefix *string) []*PcfBinding {
+	return []*PcfBinding{{
+		BindingId: b.BindingId, Supi: b.Supi, Gpsi: b.Gpsi, Dnn: b.Dnn, Snssai: b.Snssai,
+		Ipv4Addr: b.Ipv4Addr, Ipv6Prefix: prefix, AddIpv6Prefixes: b.AddIpv6Prefixes,
+		IpDomain: b.IpDomain, MacAddr48: b.MacAddr48, AddMacAddrs: b.AddMacAddrs,
+		PcfFqdn: b.PcfFqdn, PcfIpEndPoints: b.PcfIpEndPoints,
+		PcfDiamHost: b.PcfDiamHost, PcfDiamRealm: b.PcfDiamRealm,
+		PcfSmFqdn: b.PcfSmFqdn, PcfSmIpEndPoints: b.PcfSmIpEndPoints,
+		SuppFeat: b.SuppFeat, PcfId: b.PcfId, PcfSetId: b.PcfSetId,
+		RecoveryTime: b.RecoveryTime, ParaCom: b.ParaCom, BindLevel: b.BindLevel,
+		Ipv4FrameRouteList: b.Ipv4FrameRouteList, Ipv6FrameRouteList: b.Ipv6FrameRouteList,
+	}}
 }
 
 // Query functions for PCF bindings based on parameters
