@@ -366,9 +366,14 @@ func (c *BSFContext) UpdatePcfBinding(bindingId string, binding *PcfBinding) boo
 
 // Helper function for internal use without additional locking
 func (c *BSFContext) GetPcfBindingUnsafe(bindingId string) (*PcfBinding, bool) {
+	binding, err := c.lookupPcfBindingUnsafe(bindingId)
+	return binding, err == nil
+}
+
+func (c *BSFContext) lookupPcfBindingUnsafe(bindingId string) (*PcfBinding, error) {
 	// Check memory first
 	if binding, exists := c.PcfBindings[bindingId]; exists {
-		return binding, true
+		return binding, nil
 	}
 
 	// Check MongoDB
@@ -379,26 +384,47 @@ func (c *BSFContext) GetPcfBindingUnsafe(bindingId string) (*PcfBinding, bool) {
 
 		var dbBinding PcfBinding
 		err := collection.FindOne(ctx, bson.M{"_id": bindingId}).Decode(&dbBinding)
-		if err == nil {
-			return &dbBinding, true
+		if err != nil {
+			return nil, err
 		}
+		return &dbBinding, nil
 	}
 
-	return nil, false
+	return nil, mongo.ErrNoDocuments
 }
 
 func (c *BSFContext) DeletePcfBinding(bindingId string) bool {
+	deleted, err := c.DeletePcfBindingWithError(bindingId)
+	return err == nil && deleted
+}
+
+// DeletePcfBindingWithError distinguishes a failed MongoDB delete from a missing binding.
+func (c *BSFContext) DeletePcfBindingWithError(bindingId string) (bool, error) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
-	// Check if binding exists (either in memory or MongoDB)
-	_, exists := c.GetPcfBindingUnsafe(bindingId)
-	if !exists {
-		return false
-	}
+	return c.deletePcfBindingUnsafe(bindingId)
+}
 
-	// Delete from memory
-	delete(c.PcfBindings, bindingId)
+func (c *BSFContext) cleanupPcfBinding(bindingId string) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	// Lifecycle cleanup must stop serving the cached binding even if persistence fails.
+	if _, err := c.deletePcfBindingUnsafe(bindingId); err != nil {
+		delete(c.PcfBindings, bindingId)
+	}
+}
+
+func (c *BSFContext) deletePcfBindingUnsafe(bindingId string) (bool, error) {
+	_, lookupErr := c.lookupPcfBindingUnsafe(bindingId)
+	if lookupErr == mongo.ErrNoDocuments {
+		return false, nil
+	}
+	if lookupErr != nil {
+		logger.CtxLog.Errorf("Failed to look up PCF binding for deletion: %+v", lookupErr)
+		return false, lookupErr
+	}
 
 	// Delete from MongoDB
 	if c.MongoDatabase != nil {
@@ -411,7 +437,9 @@ func (c *BSFContext) DeletePcfBinding(bindingId string) bool {
 		result, err := collection.DeleteOne(ctx, filter)
 		if err != nil {
 			logger.CtxLog.Errorf("Failed to delete PCF binding from MongoDB: %+v", err)
-		} else if result.DeletedCount > 0 {
+			return false, err
+		}
+		if result.DeletedCount > 0 {
 			logger.CtxLog.Infof("PCF binding deleted from MongoDB: %s, DeletedCount: %d", bindingId, result.DeletedCount)
 		} else {
 			logger.CtxLog.Warnf("PCF binding not found in MongoDB for deletion: %s", bindingId)
@@ -420,8 +448,9 @@ func (c *BSFContext) DeletePcfBinding(bindingId string) bool {
 		logger.CtxLog.Warnf("MongoDB database is nil, cannot delete PCF binding: %s", bindingId)
 	}
 
+	delete(c.PcfBindings, bindingId)
 	logger.CtxLog.Debugf("Deleted PCF binding with ID: %s", bindingId)
-	return true
+	return true, nil
 }
 
 // LoadPcfBindingsFromMongoDB loads all PCF bindings from MongoDB into memory cache
@@ -579,14 +608,14 @@ func (c *BSFContext) CleanupExpiredBindings() {
 	// Delete expired bindings
 	for _, bindingId := range expiredBindings {
 		logger.CtxLog.Infof("Deleting expired PCF binding: %s", bindingId)
-		c.DeletePcfBinding(bindingId)
+		c.cleanupPcfBinding(bindingId)
 	}
 
 	// Delete inactive bindings (logging info captured while lock was held)
 	for _, item := range inactiveBindings {
 		logger.CtxLog.Infof("Deleting inactive PCF binding: %s (last access: %v ago)",
 			item.bindingId, item.lastAccessAge)
-		c.DeletePcfBinding(item.bindingId)
+		c.cleanupPcfBinding(item.bindingId)
 	}
 
 	if len(expiredBindings) > 0 || len(inactiveBindings) > 0 {
@@ -611,7 +640,7 @@ func (c *BSFContext) CleanupBySupi(supi string) {
 
 	for _, bindingId := range bindingsToDelete {
 		logger.CtxLog.Infof("Deleting PCF binding for SUPI %s: %s", supi, bindingId)
-		c.DeletePcfBinding(bindingId)
+		c.cleanupPcfBinding(bindingId)
 	}
 
 	logger.CtxLog.Infof("Cleaned up %d PCF bindings for SUPI: %s", len(bindingsToDelete), supi)
@@ -633,7 +662,7 @@ func (c *BSFContext) CleanupByPcfId(pcfId string) {
 
 	for _, bindingId := range bindingsToDelete {
 		logger.CtxLog.Infof("Deleting PCF binding for PCF ID %s: %s", pcfId, bindingId)
-		c.DeletePcfBinding(bindingId)
+		c.cleanupPcfBinding(bindingId)
 	}
 
 	logger.CtxLog.Infof("Cleaned up %d PCF bindings for PCF ID: %s", len(bindingsToDelete), pcfId)
