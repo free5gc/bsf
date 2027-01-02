@@ -162,6 +162,14 @@ func GetPCFMbsBinding(c *gin.Context) {
 
 // ModifyIndPCFMbsBinding handles PATCH /pcf-mbs-bindings/{bindingId}
 func ModifyIndPCFMbsBinding(c *gin.Context) {
+	modifyIndPCFMbsBinding(c, bsfContext.BsfSelf.UpdatePcfMbsBinding, business.IncrPCFBindingEventCounter)
+}
+
+func modifyIndPCFMbsBinding(
+	c *gin.Context,
+	update func(string, *bsfContext.PcfMbsBinding) bool,
+	countEvent func(string, string, string),
+) {
 	logger.ProcLog.Infof("Handle ModifyIndPCFMbsBinding")
 
 	bindingId := c.Param("bindingId")
@@ -178,16 +186,7 @@ func ModifyIndPCFMbsBinding(c *gin.Context) {
 
 	binding, exists := bsfContext.BsfSelf.GetPcfMbsBinding(bindingId)
 	if !exists {
-		business.IncrPCFBindingEventCounter(
-			business.PCF_MBS_BINDING_TYPE_VALUE,
-			business.BINDING_EVENT_UPDATE_VALUE,
-			business.RESULT_FAILURE_VALUE,
-		)
-		problemDetail := models.ProblemDetails{
-			Status: http.StatusNotFound,
-			Cause:  "RESOURCE_NOT_FOUND",
-		}
-		c.JSON(http.StatusNotFound, problemDetail)
+		mbsBindingUpdateNotFound(c, countEvent)
 		return
 	}
 
@@ -203,10 +202,13 @@ func ModifyIndPCFMbsBinding(c *gin.Context) {
 	}
 
 	// Update binding
-	bsfContext.BsfSelf.UpdatePcfMbsBinding(bindingId, binding)
+	if !update(bindingId, binding) {
+		mbsBindingUpdateNotFound(c, countEvent)
+		return
+	}
 
 	// Update metrics
-	business.IncrPCFBindingEventCounter(
+	countEvent(
 		business.PCF_MBS_BINDING_TYPE_VALUE,
 		business.BINDING_EVENT_UPDATE_VALUE,
 		business.RESULT_SUCCESS_VALUE,
@@ -223,11 +225,20 @@ func ModifyIndPCFMbsBinding(c *gin.Context) {
 		SuppFeat:       util.PtrToString(binding.SuppFeat),
 	}
 
-	if binding.RecoveryTime != nil {
-		response.RecoveryTime = binding.RecoveryTime
-	}
-
 	c.JSON(http.StatusOK, response)
+}
+
+func mbsBindingUpdateNotFound(c *gin.Context, countEvent func(string, string, string)) {
+	countEvent(
+		business.PCF_MBS_BINDING_TYPE_VALUE,
+		business.BINDING_EVENT_UPDATE_VALUE,
+		business.RESULT_FAILURE_VALUE,
+	)
+	problemDetail := models.ProblemDetails{
+		Status: http.StatusNotFound,
+		Cause:  "RESOURCE_NOT_FOUND",
+	}
+	c.JSON(http.StatusNotFound, problemDetail)
 }
 
 // DeleteIndPCFMbsBinding handles DELETE /pcf-mbs-bindings/{bindingId}
