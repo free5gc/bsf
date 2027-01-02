@@ -335,7 +335,8 @@ func DeleteIndPCFBinding(c *gin.Context) {
 
 	bindingId := c.Param("bindingId")
 
-	if bsfContext.BsfSelf.DeletePcfBinding(bindingId) {
+	deleted, err := bsfContext.BsfSelf.DeletePcfBindingWithError(bindingId)
+	if deleted {
 		// Update metrics
 		business.DecrPCFBindingGauge(business.PCF_BINDING_TYPE_VALUE)
 		business.IncrPCFBindingEventCounter(
@@ -354,7 +355,11 @@ func DeleteIndPCFBinding(c *gin.Context) {
 			Status: http.StatusNotFound,
 			Cause:  "RESOURCE_NOT_FOUND",
 		}
-		c.JSON(http.StatusNotFound, problemDetail)
+		if err != nil {
+			problemDetail.Status = http.StatusInternalServerError
+			problemDetail.Cause = "SYSTEM_FAILURE"
+		}
+		c.JSON(int(problemDetail.Status), problemDetail)
 	}
 }
 
